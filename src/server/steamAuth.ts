@@ -38,7 +38,10 @@ const pendingStates = (globalStore.__steamPendingStates ??= new Map());
 const sessions = (globalStore.__steamSessions ??= new Map());
 
 export function getAppUrl(): string {
-  const raw = process.env['APP_URL'] || 'http://localhost:3000';
+  const vercelHost = process.env['VERCEL_PROJECT_PRODUCTION_URL'] || process.env['VERCEL_URL'];
+  const raw =
+    process.env['APP_URL'] ||
+    (vercelHost ? `https://${vercelHost}` : 'http://localhost:3000');
   return raw.replace(/\/+$/, '');
 }
 
