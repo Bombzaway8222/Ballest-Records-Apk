@@ -95,7 +95,7 @@ export function Sidebar({
         >
           {!isMobileDrawer && (
             <img
-              src="/logo-marble.png"
+              src="/logo-marble-v2.png"
               alt=""
               aria-hidden="true"
               className="w-5 h-5 rounded-full object-cover shrink-0 transition-transform duration-300 group-hover:rotate-12 group-hover:scale-110"

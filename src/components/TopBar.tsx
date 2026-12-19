@@ -217,7 +217,7 @@ export function TopBar({
               className="flex items-center gap-1.5 sm:gap-2 text-left rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500 shrink-0"
             >
               <img
-                src="/logo-marble.png"
+                src="/logo-marble-v2.png"
                 alt=""
                 aria-hidden="true"
                 className="w-5 h-5 rounded-full object-cover shrink-0 lg:hidden"

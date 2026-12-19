@@ -2,7 +2,7 @@
 
 importScripts('https://storage.googleapis.com/workbox-cdn/releases/5.1.2/workbox-sw.js');
 
-const CACHE = 'pwabuilder-page-v2';
+const CACHE = 'pwabuilder-page-v3';
 const offlineFallbackPage = '/offline.html';
 
 self.addEventListener('message', (event) => {
