@@ -18,10 +18,25 @@ const AUTH_ERROR_MESSAGES: Record<string, string> = {
   steam_error: 'Steam returned an error during sign-in. Please try again.',
   missing_params: 'Steam did not return all required sign-in parameters. Please try again.',
   invalid_state: 'Your Steam sign-in session expired or did not match this domain. Please try again.',
+  invalid_claimed_id: 'Steam returned an invalid player identifier. Please try again.',
+  return_to_mismatch:
+    'The Steam return URL did not match this app domain. Please sign in again from the main app URL.',
+  missing_signed_fields: 'Steam response was missing required signed fields. Please try again.',
+  missing_openid_params: 'Steam response was missing required verification parameters. Please try again.',
+  steam_http_error: 'Could not reach Steam to verify your sign-in. Please try again in a moment.',
+  steam_rejected: 'Steam rejected this sign-in verification. Please try signing in again.',
   verification_failed: 'Steam could not verify your sign-in response. Please try again.',
   server_error: 'Steam sign-in ran into a server error. Please try again.',
   auth_failed: 'Steam sign-in failed. Please try again.',
 };
+
+// Module-level dedupe so React StrictMode double-effects never send the same
+// OpenID nonce or exchange token to verification twice.
+const inFlightAuthByKey = new Map<
+  string,
+  Promise<{ user?: SteamAuthUser; token?: string; error?: string }>
+>();
+const completedAuthKeys = new Set<string>();
 
 function readStoredProfile(): SteamAuthUser | null {
   try {
@@ -101,6 +116,20 @@ function cleanAddressBar(targetPath?: string): void {
   window.history.replaceState({}, '', `${nextPath}${window.location.hash}`);
 }
 
+function runOnceByKey(
+  key: string,
+  task: () => Promise<{ user?: SteamAuthUser; token?: string; error?: string }>,
+): Promise<{ user?: SteamAuthUser; token?: string; error?: string }> {
+  const existing = inFlightAuthByKey.get(key);
+  if (existing) return existing;
+  const promise = task().finally(() => {
+    inFlightAuthByKey.delete(key);
+    completedAuthKeys.add(key);
+  });
+  inFlightAuthByKey.set(key, promise);
+  return promise;
+}
+
 export function useSteamAuth() {
   const [user, setUser] = useState<SteamAuthUser | null>(() =>
     typeof window !== 'undefined' ? readStoredProfile() : null,
@@ -111,7 +140,6 @@ export function useSteamAuth() {
 
   // Active Bearer token stays strictly in JS memory (never written to cookies or localStorage).
   const authTokenRef = useRef<string | null>(null);
-  const handledCallbackRef = useRef(false);
 
   const persistUser = useCallback((next: SteamAuthUser | null) => {
     setUser(next);
@@ -119,54 +147,70 @@ export function useSteamAuth() {
   }, []);
 
   useEffect(() => {
-    if (typeof window === 'undefined' || handledCallbackRef.current) return;
-    handledCallbackRef.current = true;
+    if (typeof window === 'undefined') return;
+    let cancelled = false;
 
     const handleInitialAuth = async () => {
       try {
-        const params = new URLSearchParams(window.location.search);
+        const rawSearch = window.location.search;
+        const params = new URLSearchParams(rawSearch);
         const isCallbackPath = window.location.pathname.replace(/\/+$/, '') === '/auth/callback';
 
         // 1. Server callback redirected back with short-lived cookieless exchange token
         if (params.has('auth_exchange')) {
           const exchangeToken = params.get('auth_exchange') || '';
-          cleanAddressBar('/');
-          consumeOAuthState();
+          const dedupeKey = `exchange:${exchangeToken}`;
 
           if (!exchangeToken) {
-            setAuthError(AUTH_ERROR_MESSAGES.missing_params);
+            cleanAddressBar('/');
+            if (!cancelled) setAuthError(AUTH_ERROR_MESSAGES.missing_params);
+            return;
+          }
+          if (completedAuthKeys.has(dedupeKey)) {
             return;
           }
 
-          const res = await fetch('/api/auth/exchange', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'X-Requested-With': 'XMLHttpRequest',
-            },
-            body: JSON.stringify({ token: exchangeToken }),
-          });
-          const data = (await res.json().catch(() => null)) as {
-            authenticated?: boolean;
-            user?: SteamAuthUser;
-            token?: string;
-            error?: string;
-          } | null;
+          consumeOAuthState();
+          try {
+            const result = await runOnceByKey(dedupeKey, async () => {
+              const res = await fetch('/api/auth/exchange', {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  'X-Requested-With': 'XMLHttpRequest',
+                },
+                body: JSON.stringify({ token: exchangeToken }),
+              });
+              const data = (await res.json().catch(() => null)) as {
+                authenticated?: boolean;
+                user?: SteamAuthUser;
+                token?: string;
+                error?: string;
+              } | null;
+              if (res.ok && data?.authenticated && data.user && data.token) {
+                return { user: data.user, token: data.token };
+              }
+              return { error: data?.error || AUTH_ERROR_MESSAGES.verification_failed };
+            });
 
-          if (res.ok && data?.authenticated && data.user && data.token) {
-            authTokenRef.current = data.token;
-            // Preserve any locally bookmarked maps if the server memory reset
-            const existing = readStoredProfile();
-            const mergedSaved = Array.from(
-              new Set([
-                ...(data.user.savedMapPfids || []),
-                ...(existing?.steamId === data.user.steamId ? existing.savedMapPfids : []),
-              ]),
-            ).slice(0, 100);
-            persistUser({ ...data.user, savedMapPfids: mergedSaved });
-            setAuthError(null);
-          } else {
-            setAuthError(data?.error || AUTH_ERROR_MESSAGES.verification_failed);
+            if (cancelled) return;
+            if (result.user && result.token) {
+              authTokenRef.current = result.token;
+              const existing = readStoredProfile();
+              const mergedSaved = Array.from(
+                new Set([
+                  ...(result.user.savedMapPfids || []),
+                  ...(existing?.steamId === result.user.steamId ? existing.savedMapPfids : []),
+                ]),
+              ).slice(0, 100);
+              persistUser({ ...result.user, savedMapPfids: mergedSaved });
+              setAuthError(null);
+            } else if (result.error) {
+              setAuthError(result.error);
+            }
+          } finally {
+            // Only clear URL parameters after the exchange request finishes.
+            cleanAddressBar('/');
           }
           return;
         }
@@ -177,7 +221,31 @@ export function useSteamAuth() {
           const steamError = params.get('openid.error') || params.get('error');
           const claimedId = params.get('openid.claimed_id');
           const returnedState = params.get('state');
-          const savedState = consumeOAuthState();
+          const nonce = params.get('openid.response_nonce') || params.get('openid.sig') || rawSearch;
+          const dedupeKey = `openid:${nonce}`;
+
+          if (completedAuthKeys.has(dedupeKey)) {
+            return;
+          }
+
+          if (openidMode === 'cancel') {
+            consumeOAuthState();
+            cleanAddressBar('/');
+            if (!cancelled) setAuthError(AUTH_ERROR_MESSAGES.cancelled);
+            return;
+          }
+          if (steamError || openidMode === 'error') {
+            consumeOAuthState();
+            cleanAddressBar('/');
+            if (!cancelled) {
+              setAuthError(
+                steamError
+                  ? `Steam returned an error: ${steamError}`
+                  : AUTH_ERROR_MESSAGES.steam_error,
+              );
+            }
+            return;
+          }
 
           const openidParams: Record<string, string> = {};
           params.forEach((value, key) => {
@@ -186,68 +254,73 @@ export function useSteamAuth() {
             }
           });
 
-          cleanAddressBar('/');
+          if (!claimedId || !returnedState || !openidParams['openid.sig'] || !openidParams['openid.return_to']) {
+            consumeOAuthState();
+            cleanAddressBar('/');
+            if (!cancelled) setAuthError(AUTH_ERROR_MESSAGES.missing_params);
+            return;
+          }
 
-          if (openidMode === 'cancel') {
-            setAuthError(AUTH_ERROR_MESSAGES.cancelled);
-            return;
-          }
-          if (steamError || openidMode === 'error') {
-            setAuthError(
-              steamError
-                ? `Steam returned an error: ${steamError}`
-                : AUTH_ERROR_MESSAGES.steam_error,
-            );
-            return;
-          }
-          if (!claimedId || !returnedState || !openidParams['openid.sig']) {
-            setAuthError(AUTH_ERROR_MESSAGES.missing_params);
-            return;
-          }
+          const savedState = consumeOAuthState();
           if (savedState && savedState !== returnedState) {
-            setAuthError(AUTH_ERROR_MESSAGES.invalid_state);
+            cleanAddressBar('/');
+            if (!cancelled) setAuthError(AUTH_ERROR_MESSAGES.invalid_state);
             return;
           }
 
-          const res = await fetch('/api/auth/verify', {
-            method: 'POST',
-            headers: {
-              'Content-Type': 'application/json',
-              'X-Requested-With': 'XMLHttpRequest',
-            },
-            body: JSON.stringify({
-              origin: window.location.origin,
-              state: returnedState,
-              params: openidParams,
-            }),
-          });
-          const ct = res.headers.get('content-type') || '';
-          if (!ct.includes('application/json')) {
-            setAuthError(
-              'Steam sign-in verification requires the live backend server. Please try again on the hosted app.',
-            );
-            return;
-          }
-          const data = (await res.json().catch(() => null)) as {
-            authenticated?: boolean;
-            user?: SteamAuthUser;
-            token?: string;
-            error?: string;
-          } | null;
+          try {
+            // Send complete, unmodified rawSearch and openid.* params BEFORE cleaning the URL.
+            const result = await runOnceByKey(dedupeKey, async () => {
+              const res = await fetch('/api/auth/verify', {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  'X-Requested-With': 'XMLHttpRequest',
+                },
+                body: JSON.stringify({
+                  origin: window.location.origin,
+                  state: returnedState,
+                  rawSearch,
+                  params: openidParams,
+                }),
+              });
+              const ct = res.headers.get('content-type') || '';
+              if (!ct.includes('application/json')) {
+                return {
+                  error:
+                    'Steam sign-in verification requires the live backend server. Please try again on the hosted app.',
+                };
+              }
+              const data = (await res.json().catch(() => null)) as {
+                authenticated?: boolean;
+                user?: SteamAuthUser;
+                token?: string;
+                error?: string;
+              } | null;
+              if (res.ok && data?.authenticated && data.user && data.token) {
+                return { user: data.user, token: data.token };
+              }
+              return { error: data?.error || AUTH_ERROR_MESSAGES.verification_failed };
+            });
 
-          if (res.ok && data?.authenticated && data.user && data.token) {
-            authTokenRef.current = data.token;
-            const existing = readStoredProfile();
-            const mergedSaved = Array.from(
-              new Set([
-                ...(data.user.savedMapPfids || []),
-                ...(existing?.steamId === data.user.steamId ? existing.savedMapPfids : []),
-              ]),
-            ).slice(0, 100);
-            persistUser({ ...data.user, savedMapPfids: mergedSaved });
-            setAuthError(null);
-          } else {
-            setAuthError(data?.error || AUTH_ERROR_MESSAGES.verification_failed);
+            if (cancelled) return;
+            if (result.user && result.token) {
+              authTokenRef.current = result.token;
+              const existing = readStoredProfile();
+              const mergedSaved = Array.from(
+                new Set([
+                  ...(result.user.savedMapPfids || []),
+                  ...(existing?.steamId === result.user.steamId ? existing.savedMapPfids : []),
+                ]),
+              ).slice(0, 100);
+              persistUser({ ...result.user, savedMapPfids: mergedSaved });
+              setAuthError(null);
+            } else if (result.error) {
+              setAuthError(result.error);
+            }
+          } finally {
+            // Clean OpenID query parameters only after verification finishes.
+            cleanAddressBar('/');
           }
           return;
         }
@@ -255,7 +328,6 @@ export function useSteamAuth() {
         // 3. Friendly error code redirected from server callback HTML
         if (params.has('auth_error')) {
           const code = params.get('auth_error') || 'auth_failed';
-          setAuthError(AUTH_ERROR_MESSAGES[code] || AUTH_ERROR_MESSAGES.auth_failed);
           consumeOAuthState();
           params.delete('auth_error');
           const cleanSearch = params.toString();
@@ -264,22 +336,33 @@ export function useSteamAuth() {
             '',
             `${window.location.pathname}${cleanSearch ? `?${cleanSearch}` : ''}${window.location.hash}`,
           );
+          if (!cancelled) {
+            setAuthError(AUTH_ERROR_MESSAGES[code] || AUTH_ERROR_MESSAGES.auth_failed);
+          }
           return;
         }
 
         // 4. Normal launch: hydrate directly from localStorage (no cookie check needed!)
         const cached = readStoredProfile();
-        if (cached) {
+        if (cached && !cancelled) {
           setUser(cached);
         }
       } catch (err) {
-        setAuthError(err instanceof Error ? err.message : AUTH_ERROR_MESSAGES.auth_failed);
+        if (!cancelled) {
+          setAuthError(err instanceof Error ? err.message : AUTH_ERROR_MESSAGES.auth_failed);
+        }
       } finally {
-        setChecking(false);
+        if (!cancelled) {
+          setChecking(false);
+        }
       }
     };
 
     handleInitialAuth();
+
+    return () => {
+      cancelled = true;
+    };
   }, [persistUser]);
 
   const signInWithSteam = useCallback(async () => {
@@ -337,7 +420,6 @@ export function useSteamAuth() {
       }
       if (!/^\d{5,15}$/.test(pfid)) return;
 
-      // Always update localStorage immediately so bookmarks work reliably in Android WebView
       const current = user.savedMapPfids || [];
       const exists = current.includes(pfid);
       const optimisticNext = exists

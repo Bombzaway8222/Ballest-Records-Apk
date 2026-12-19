@@ -4,6 +4,7 @@ import { fetchPlayerDetail } from './ballestScraper.ts';
 
 const STATE_TTL_MS = 10 * 60 * 1000; // 10 minutes
 const EXCHANGE_TTL_MS = 2 * 60 * 1000; // 2 minutes
+const NONCE_GUARD_TTL_MS = 60 * 1000; // 60 seconds dedupe for concurrent/duplicate callback hits
 const MAX_PENDING_STATES = 1000;
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
 const MAX_SESSIONS = 5000;
@@ -16,6 +17,11 @@ export interface SteamUserProfile {
   authSource: 'steam-web-api' | 'steam-openid';
   signedInAt: string;
   savedMapPfids: string[];
+}
+
+export interface OpenIdVerifyResult {
+  steamId: string | null;
+  reason?: string;
 }
 
 interface PendingEntry {
@@ -32,12 +38,16 @@ const globalStore = globalThis as typeof globalThis & {
   __steamPendingStates?: Map<string, PendingEntry>;
   __steamUsedExchanges?: Map<string, number>;
   __steamSessions?: Map<string, SessionEntry>;
+  __steamInFlightVerify?: Map<string, Promise<OpenIdVerifyResult>>;
+  __steamVerifiedNonces?: Map<string, { steamId: string; expiresAt: number }>;
   __steamSigningSecret?: string;
 };
 
 const pendingStates = (globalStore.__steamPendingStates ??= new Map());
 const usedExchanges = (globalStore.__steamUsedExchanges ??= new Map());
 const sessions = (globalStore.__steamSessions ??= new Map());
+const inFlightVerify = (globalStore.__steamInFlightVerify ??= new Map());
+const verifiedNonces = (globalStore.__steamVerifiedNonces ??= new Map());
 
 function getSigningSecret(): string {
   const configured = process.env['SESSION_SECRET']?.trim() || process.env['STEAM_API_KEY']?.trim();
@@ -136,6 +146,28 @@ export function extractBearerToken(req: express.Request): string | undefined {
   return token || undefined;
 }
 
+export function extractRawQueryParams(
+  rawSearch: string,
+  fallback?: Record<string, unknown>,
+): Record<string, string> {
+  const query = rawSearch.startsWith('?') ? rawSearch.slice(1) : rawSearch;
+  const searchParams = new URLSearchParams(query);
+  const result: Record<string, string> = {};
+  for (const [key, value] of searchParams.entries()) {
+    if (key.startsWith('openid.')) {
+      result[key] = value;
+    }
+  }
+  if (Object.keys(result).length === 0 && fallback) {
+    for (const [key, value] of Object.entries(fallback)) {
+      if (key.startsWith('openid.') && typeof value === 'string') {
+        result[key] = value;
+      }
+    }
+  }
+  return result;
+}
+
 function signPayload(data: string): string {
   return crypto
     .createHmac('sha256', getSigningSecret())
@@ -216,7 +248,7 @@ export function consumeSteamAuthState(
 export function buildSteamOpenIdUrl(state: string, origin: string): string {
   const safeOrigin = new URL(origin).origin;
   const returnTo = `${safeOrigin}/auth/callback?state=${encodeURIComponent(state)}`;
-  const realm = safeOrigin;
+  const realm = `${safeOrigin}/`;
   const params = new URLSearchParams({
     'openid.ns': 'http://specs.openid.net/auth/2.0',
     'openid.mode': 'checkid_setup',
@@ -231,16 +263,20 @@ export function buildSteamOpenIdUrl(state: string, origin: string): string {
 export async function verifySteamOpenIdAssertion(
   query: Record<string, unknown>,
   expectedOrigin: string,
-): Promise<string | null> {
+): Promise<OpenIdVerifyResult> {
   const claimedId = typeof query['openid.claimed_id'] === 'string' ? query['openid.claimed_id'] : '';
   const identity = typeof query['openid.identity'] === 'string' ? query['openid.identity'] : '';
   const returnTo = typeof query['openid.return_to'] === 'string' ? query['openid.return_to'] : '';
   const signed = typeof query['openid.signed'] === 'string' ? query['openid.signed'] : '';
+  const sig = typeof query['openid.sig'] === 'string' ? query['openid.sig'] : '';
+  const nonce = typeof query['openid.response_nonce'] === 'string' ? query['openid.response_nonce'] : '';
+  const assocHandle = typeof query['openid.assoc_handle'] === 'string' ? query['openid.assoc_handle'] : '';
 
   const idMatch = claimedId.match(/^https?:\/\/steamcommunity\.com\/openid\/id\/(\d{17})\/?$/);
   const identityMatch = identity.match(/^https?:\/\/steamcommunity\.com\/openid\/id\/(\d{17})\/?$/);
   if (!idMatch || !identityMatch || idMatch[1] !== identityMatch[1]) {
-    return null;
+    console.warn('Steam OpenID verify rejected: invalid_claimed_id');
+    return { steamId: null, reason: 'invalid_claimed_id' };
   }
   const steamId = idMatch[1];
 
@@ -249,46 +285,96 @@ export async function verifySteamOpenIdAssertion(
     const actualReturn = new URL(returnTo);
     const actualPath = actualReturn.pathname.replace(/\/+$/, '');
     const expectedPath = expectedReturn.pathname.replace(/\/+$/, '');
-    if (actualReturn.origin !== expectedReturn.origin || actualPath !== expectedPath) {
-      return null;
+    if (
+      actualReturn.origin !== expectedReturn.origin ||
+      actualPath !== expectedPath
+    ) {
+      console.warn('Steam OpenID verify rejected: return_to_mismatch', {
+        expectedOrigin: expectedReturn.origin,
+        actualOrigin: actualReturn.origin,
+        expectedPath,
+        actualPath,
+      });
+      return { steamId: null, reason: 'return_to_mismatch' };
     }
   } catch {
-    return null;
+    console.warn('Steam OpenID verify rejected: malformed_return_to');
+    return { steamId: null, reason: 'malformed_return_to' };
   }
 
-  const signedFields = new Set(signed.split(',').map((s) => s.trim()));
+  const signedFields = new Set(signed.split(',').map((s) => s.trim()).filter(Boolean));
   for (const requiredField of ['claimed_id', 'identity', 'return_to', 'response_nonce', 'assoc_handle']) {
     if (!signedFields.has(requiredField)) {
-      return null;
+      console.warn('Steam OpenID verify rejected: missing_signed_field', requiredField);
+      return { steamId: null, reason: 'missing_signed_fields' };
     }
   }
 
-  const params = new URLSearchParams();
-  for (const [key, value] of Object.entries(query)) {
-    if (key.startsWith('openid.') && typeof value === 'string') {
-      params.set(key, key === 'openid.mode' ? 'check_authentication' : value);
+  if (!sig || !signed || !nonce || !assocHandle) {
+    console.warn('Steam OpenID verify rejected: missing_openid_params');
+    return { steamId: null, reason: 'missing_openid_params' };
+  }
+
+  // Prevent double-verification with the same OpenID nonce (Steam invalidates it after the first check).
+  const now = Date.now();
+  for (const [k, entry] of verifiedNonces.entries()) {
+    if (entry.expiresAt <= now) verifiedNonces.delete(k);
+  }
+  const existingVerified = verifiedNonces.get(nonce);
+  if (existingVerified && existingVerified.steamId === steamId) {
+    return { steamId: existingVerified.steamId };
+  }
+  const inflight = inFlightVerify.get(nonce);
+  if (inflight) {
+    return inflight;
+  }
+
+  const verifyPromise = (async (): Promise<OpenIdVerifyResult> => {
+    // Forward every openid.* parameter verbatim, overriding only openid.mode to check_authentication.
+    const params = new URLSearchParams();
+    for (const [key, value] of Object.entries(query)) {
+      if (key.startsWith('openid.') && key !== 'openid.mode' && typeof value === 'string') {
+        params.set(key, value);
+      }
     }
-  }
-  if (!params.has('openid.sig') || !params.has('openid.signed')) {
-    return null;
-  }
+    if (!params.has('openid.ns')) {
+      params.set('openid.ns', 'http://specs.openid.net/auth/2.0');
+    }
+    params.set('openid.mode', 'check_authentication');
 
-  const verifyResp = await fetch('https://steamcommunity.com/openid/login', {
-    method: 'POST',
-    headers: {
-      'Content-Type': 'application/x-www-form-urlencoded',
-      Accept: 'text/plain',
-    },
-    body: params.toString(),
-    signal: AbortSignal.timeout(10_000),
-  });
+    const verifyResp = await fetch('https://steamcommunity.com/openid/login', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded; charset=utf-8',
+        Accept: 'text/plain',
+      },
+      body: params.toString(),
+      signal: AbortSignal.timeout(10_000),
+    });
 
-  if (!verifyResp.ok) return null;
-  const body = await verifyResp.text();
-  if (!/^is_valid\s*:\s*true$/m.test(body)) {
-    return null;
+    if (!verifyResp.ok) {
+      console.warn('Steam OpenID verify rejected: steam_http', verifyResp.status);
+      return { steamId: null, reason: 'steam_http_error' };
+    }
+
+    const body = await verifyResp.text();
+    const lines = body.replace(/\r\n/g, '\n').split('\n');
+    const isValid = lines.some((line) => /^is_valid\s*:\s*true$/i.test(line.trim()));
+    if (!isValid) {
+      console.warn('Steam OpenID verify rejected: is_valid_false');
+      return { steamId: null, reason: 'steam_rejected' };
+    }
+
+    verifiedNonces.set(nonce, { steamId, expiresAt: Date.now() + NONCE_GUARD_TTL_MS });
+    return { steamId };
+  })();
+
+  inFlightVerify.set(nonce, verifyPromise);
+  try {
+    return await verifyPromise;
+  } finally {
+    inFlightVerify.delete(nonce);
   }
-  return steamId;
 }
 
 export async function fetchSteamUserProfile(steamId: string): Promise<SteamUserProfile> {

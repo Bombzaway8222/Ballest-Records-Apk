@@ -25,6 +25,7 @@ import {
   createSteamAuthState,
   deleteSteamSession,
   extractBearerToken,
+  extractRawQueryParams,
   fetchSteamUserProfile,
   getSteamSession,
   isAllowedRequestOrigin,
@@ -324,9 +325,14 @@ app.get('/api/auth/url', (req, res) => {
 
 app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
   const currentOrigin = resolveRequestOrigin(req);
-  const state = typeof req.query['state'] === 'string' ? req.query['state'] : undefined;
-  const openidMode = typeof req.query['openid.mode'] === 'string' ? req.query['openid.mode'] : '';
-  const openidError = typeof req.query['openid.error'] === 'string' ? req.query['openid.error'] : '';
+  const rawQuery = req.originalUrl.includes('?')
+    ? req.originalUrl.slice(req.originalUrl.indexOf('?') + 1)
+    : '';
+  const openidParams = extractRawQueryParams(rawQuery, req.query as Record<string, unknown>);
+  const rawState = new URLSearchParams(rawQuery).get('state') || undefined;
+  const state = rawState || (typeof req.query['state'] === 'string' ? req.query['state'] : undefined);
+  const openidMode = openidParams['openid.mode'] || '';
+  const openidError = openidParams['openid.error'] || '';
 
   if (openidMode === 'cancel') {
     res
@@ -351,10 +357,11 @@ app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
 
   if (
     !state ||
-    typeof req.query['openid.claimed_id'] !== 'string' ||
-    typeof req.query['openid.identity'] !== 'string' ||
-    typeof req.query['openid.sig'] !== 'string' ||
-    typeof req.query['openid.signed'] !== 'string'
+    !openidParams['openid.claimed_id'] ||
+    !openidParams['openid.identity'] ||
+    !openidParams['openid.sig'] ||
+    !openidParams['openid.signed'] ||
+    !openidParams['openid.return_to']
   ) {
     res
       .status(400)
@@ -383,25 +390,22 @@ app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
   }
 
   try {
-    const steamId = await verifySteamOpenIdAssertion(
-      req.query as Record<string, unknown>,
-      stateResult.origin,
-    );
-    if (!steamId) {
+    const verification = await verifySteamOpenIdAssertion(openidParams, stateResult.origin);
+    if (!verification.steamId) {
       res
         .status(400)
         .type('html')
         .send(
           renderOAuthCallbackErrorHtml(
             'Steam could not verify your sign-in response. Please return to the app and try again.',
-            'verification_failed',
+            verification.reason || 'verification_failed',
           ),
         );
       return;
     }
 
-    const user = await fetchSteamUserProfile(steamId);
-    const existingSaved = savedMapsBySteamId.get(steamId) || [];
+    const user = await fetchSteamUserProfile(verification.steamId);
+    const existingSaved = savedMapsBySteamId.get(verification.steamId) || [];
     user.savedMapPfids = [...existingSaved];
 
     const exchangeToken = createExchangeToken(user);
@@ -455,8 +459,12 @@ app.post('/api/auth/verify', async (req, res) => {
   const body = (req.body || {}) as Record<string, unknown>;
   const requestedOrigin = typeof body['origin'] === 'string' ? body['origin'] : undefined;
   const currentOrigin = resolveRequestOrigin(req, requestedOrigin);
-  const state = typeof body['state'] === 'string' ? body['state'] : undefined;
-  const openidParams = (body['params'] || {}) as Record<string, unknown>;
+  const rawSearch = typeof body['rawSearch'] === 'string' ? body['rawSearch'] : '';
+  const fallbackParams = (body['params'] || {}) as Record<string, unknown>;
+  const openidParams = extractRawQueryParams(rawSearch, fallbackParams);
+  const state =
+    (rawSearch ? new URLSearchParams(rawSearch.startsWith('?') ? rawSearch.slice(1) : rawSearch).get('state') : null) ||
+    (typeof body['state'] === 'string' ? body['state'] : undefined);
 
   const stateResult = consumeSteamAuthState(state, currentOrigin);
   if (!stateResult.valid || !stateResult.origin) {
@@ -465,13 +473,13 @@ app.post('/api/auth/verify', async (req, res) => {
   }
 
   try {
-    const steamId = await verifySteamOpenIdAssertion(openidParams, stateResult.origin);
-    if (!steamId) {
+    const verification = await verifySteamOpenIdAssertion(openidParams, stateResult.origin);
+    if (!verification.steamId) {
       res.status(400).json({ error: 'Steam could not verify your sign-in response.' });
       return;
     }
-    const user = await fetchSteamUserProfile(steamId);
-    const existingSaved = savedMapsBySteamId.get(steamId) || [];
+    const user = await fetchSteamUserProfile(verification.steamId);
+    const existingSaved = savedMapsBySteamId.get(verification.steamId) || [];
     user.savedMapPfids = [...existingSaved];
     const sessionToken = createSignedSessionToken(user);
     res.json({ authenticated: true, user, token: sessionToken });
