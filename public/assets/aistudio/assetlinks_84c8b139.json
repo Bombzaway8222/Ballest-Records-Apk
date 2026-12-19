@@ -1,0 +1,8 @@
+[{
+      "relation": ["delegate_permission/common.handle_all_urls"],
+      "target": {
+        "namespace": "android_app",
+        "package_name": "app.vercel.ballest_records_apk_p2h8.twa",
+        "sha256_cert_fingerprints": ["D3:23:62:90:AD:E2:8F:E8:71:FD:DE:42:FA:4D:06:D3:5F:D8:EC:1D:55:08:E6:FB:72:7F:F5:81:70:D5:A0:47"]
+      }
+    }]

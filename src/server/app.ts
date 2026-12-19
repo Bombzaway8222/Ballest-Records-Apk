@@ -72,7 +72,7 @@ app.get('/.well-known/assetlinks.json', (_req, res) => {
     path.resolve(process.cwd(), 'dist', '.well-known', 'assetlinks.json'),
     path.resolve(PROJECT_ROOT, 'public', '.well-known', 'assetlinks.json'),
     path.resolve(PROJECT_ROOT, 'dist', '.well-known', 'assetlinks.json'),
-    path.resolve(PROJECT_ROOT, 'public', 'assets', 'aistudio', 'assetlinks_2848c8da.json'),
+    path.resolve(PROJECT_ROOT, 'public', 'assets', 'aistudio', 'assetlinks_84c8b139.json'),
   ];
   const filePath = candidates.find((p) => fs.existsSync(p));
   if (!filePath) {
