@@ -1,15 +1,15 @@
 {
   "id": "/",
-  "name": "Ballest Records Reader",
-  "short_name": "Ballest Rec",
+  "name": "Ballest Records",
+  "short_name": "Ballest Records",
   "description": "Live leaderboard, Workshop map, Circuit season, Daily challenge, Campaign, and player stats reader for ballestrecords.com.",
   "dir": "ltr",
   "display": "standalone",
   "orientation": "any",
   "scope": "/",
   "start_url": "/",
-  "background_color": "#0B0F17",
-  "theme_color": "#0B0F17",
+  "background_color": "#111827",
+  "theme_color": "#111827",
   "icons": [
     {
       "src": "/pwa-192x192.png",

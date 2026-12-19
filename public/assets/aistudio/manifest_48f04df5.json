@@ -1,0 +1,51 @@
+{
+  "background_color": "#111827",
+  "description": "Live leaderboard, Workshop map, Circuit season, Daily challenge, Campaign, and player stats reader for ballestrecords.com.",
+  "dir": "ltr",
+  "display": "standalone",
+  "name": "Ballest Records",
+  "orientation": "any",
+  "scope": "/",
+  "short_name": "Ballest Records",
+  "start_url": "/",
+  "theme_color": "#111827",
+  "icons": [
+    {
+      "src": "https://a845c4e4.ballest-records-apk.pages.dev/app-icon-192.png",
+      "type": "image/png",
+      "sizes": "192x192",
+      "isSquare": true,
+      "isPng": true,
+      "isWebp": false,
+      "isJpg": false,
+      "width": 192,
+      "is512x512": false,
+      "is256x256": false,
+      "is192x192": true
+    },
+    {
+      "src": "https://a845c4e4.ballest-records-apk.pages.dev/apple-touch-icon-v2.png",
+      "isSquare": false,
+      "isPng": true,
+      "isWebp": false,
+      "isJpg": false,
+      "width": 0,
+      "is512x512": false,
+      "is256x256": false,
+      "is192x192": false
+    },
+    {
+      "src": "https://a845c4e4.ballest-records-apk.pages.dev/favicon.ico",
+      "type": "image/x-icon",
+      "sizes": "64x64",
+      "isSquare": true,
+      "isPng": false,
+      "isWebp": false,
+      "isJpg": false,
+      "width": 64,
+      "is512x512": false,
+      "is256x256": false,
+      "is192x192": false
+    }
+  ]
+}
