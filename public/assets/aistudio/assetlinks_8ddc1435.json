@@ -1,0 +1,8 @@
+[{
+      "relation": ["delegate_permission/common.handle_all_urls"],
+      "target": {
+        "namespace": "android_app",
+        "package_name": "studio.ai.ballestrecords.twa",
+        "sha256_cert_fingerprints": ["A9:5E:A3:B9:D1:7C:FC:F0:EE:0A:06:5F:A3:7A:16:12:90:FA:92:44:83:D8:EC:CA:E1:C4:4C:7A:64:3D:2B:AA"]
+      }
+    }]

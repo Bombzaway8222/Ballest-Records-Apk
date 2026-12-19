@@ -1,0 +1,8 @@
+{
+  "name": "Ballest Records Reader",
+  "description": "Live leaderboard, Workshop map, Circuit season, Daily challenge, Campaign, and player stats reader for ballestrecords.com.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
