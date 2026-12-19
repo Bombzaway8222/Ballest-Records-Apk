@@ -23,7 +23,6 @@ const PUBLIC_CORS_PROXIES: Array<(targetUrl: string) => string> = [
 ];
 
 let jsonBackendState: 'unknown' | 'available' | 'unavailable' = 'unknown';
-let netlifyProxyState: 'unknown' | 'available' | 'unavailable' = 'unknown';
 
 async function fetchWithTimeout(url: string, timeoutMs: number): Promise<Response> {
   const controller = new AbortController();
@@ -58,29 +57,7 @@ async function fetchBallestHtmlInBrowser(path: string, fullUrl: string): Promise
     // Expected when browser CORS blocks direct access
   }
 
-  // 2. Try same-origin Netlify Function proxy (reliable server-side fetch when deployed on Netlify)
-  if (netlifyProxyState !== 'unavailable') {
-    try {
-      const fnUrl = `/.netlify/functions/proxy?path=${encodeURIComponent(path)}`;
-      const res = await fetchWithTimeout(fnUrl, 12000);
-      const ct = res.headers.get('content-type') || '';
-      if (res.ok && !ct.includes('application/json')) {
-        const text = await res.text();
-        if (text.includes('__next_f')) {
-          netlifyProxyState = 'available';
-          return text;
-        }
-      }
-      if (res.status === 404 || ct.includes('text/html')) {
-        // Likely SPA fallback without Netlify Functions enabled
-        netlifyProxyState = 'unavailable';
-      }
-    } catch {
-      netlifyProxyState = 'unavailable';
-    }
-  }
-
-  // 3. Fallback through public CORS proxies using full https://ballestrecords.com URL
+  // 2. Fallback through public CORS proxies using full https://ballestrecords.com URL
   let lastError: unknown = null;
   for (const buildProxyUrl of PUBLIC_CORS_PROXIES) {
     try {
@@ -313,7 +290,7 @@ async function resolveClientRoute(apiPath: string): Promise<unknown> {
  * Fetches Ballest Records data:
  * - Uses same-origin /api/* JSON endpoint when backed by the Node/Express server (AI Studio preview & hosted server).
  * - Automatically falls back on static hosts (e.g. Netlify) to full https://ballestrecords.com URLs
- *   (direct fetch -> Netlify Function proxy -> public CORS proxies).
+ *   (direct fetch -> public CORS proxies).
  */
 export async function fetchBallestJson<T>(apiPath: string): Promise<T> {
   if (jsonBackendState !== 'unavailable') {
