@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Search, X } from 'lucide-react';
 import { SafeMapImage } from '../components/SafeMapImage';
+import { fetchBallestJson } from '../lib/ballestClient';
 import type { WorkshopMapItem } from '../types/ballest';
 import { formatRelativeTimestamp, formatSeconds, formatTimeScore } from '../utils/format';
 
@@ -49,9 +50,11 @@ export function MapsView({ refreshSignal, onSelectMap, onSelectPlayer }: MapsVie
           limit: String(limit),
           ...(refreshSignal > 0 ? { refresh: '1' } : {}),
         });
-        const res = await fetch(`/api/maps?${params.toString()}`);
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const json = await res.json();
+        const json = await fetchBallestJson<{
+          items?: WorkshopMapItem[];
+          total?: number;
+          totalCatalog?: number;
+        }>(`/api/maps?${params.toString()}`);
         if (active) {
           setItems(json.items || []);
           setTotal(json.total || 0);

@@ -3,6 +3,7 @@ import { ArrowLeftRight, Search, Swords, X } from 'lucide-react';
 import { MarbleAvatar } from '../components/MarbleAvatar';
 import { PlayerComparePicker } from '../components/PlayerComparePicker';
 import { SafeMapImage } from '../components/SafeMapImage';
+import { fetchBallestJson } from '../lib/ballestClient';
 import type { GlobalPlayerStat, PlayerDetailData } from '../types/ballest';
 import {
   buildCircuitMatchup,
@@ -203,8 +204,7 @@ export function CompareView({
   // Fetch suggested top players for quick matchups
   useEffect(() => {
     let active = true;
-    fetch('/api/players?sort=wrAll&limit=6')
-      .then((res) => (res.ok ? res.json() : null))
+    fetchBallestJson<{ players?: GlobalPlayerStat[] }>('/api/players?sort=wrAll&limit=6')
       .then((json) => {
         if (active && json?.players) {
           setTopPlayers(json.players);
@@ -228,11 +228,7 @@ export function CompareView({
     setLoadingA(true);
     setErrorA(null);
     const qs = refreshSignal > 0 ? '?refresh=1' : '';
-    fetch(`/api/player/${encodeURIComponent(playerAId)}${qs}`)
-      .then(async (res) => {
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        return res.json() as Promise<PlayerDetailData>;
-      })
+    fetchBallestJson<PlayerDetailData>(`/api/player/${encodeURIComponent(playerAId)}${qs}`)
       .then((json) => {
         if (active) setDataA(json);
       })
@@ -262,11 +258,7 @@ export function CompareView({
     setLoadingB(true);
     setErrorB(null);
     const qs = refreshSignal > 0 ? '?refresh=1' : '';
-    fetch(`/api/player/${encodeURIComponent(playerBId)}${qs}`)
-      .then(async (res) => {
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        return res.json() as Promise<PlayerDetailData>;
-      })
+    fetchBallestJson<PlayerDetailData>(`/api/player/${encodeURIComponent(playerBId)}${qs}`)
       .then((json) => {
         if (active) setDataB(json);
       })

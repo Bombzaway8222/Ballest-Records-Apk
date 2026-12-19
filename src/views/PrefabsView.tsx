@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Boxes, ExternalLink, Heart, Search, X } from 'lucide-react';
+import { fetchBallestJson } from '../lib/ballestClient';
 import type { PrefabItem } from '../types/ballest';
 import { formatRelativeTimestamp } from '../utils/format';
 
@@ -30,12 +31,8 @@ export function PrefabsView({ refreshSignal, onSelectPlayer }: PrefabsViewProps)
     setLoading(true);
     setError(null);
     const qs = refreshSignal > 0 ? '?refresh=1' : '';
-    fetch(`/api/prefabs${qs}`)
-      .then(async (res) => {
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        return res.json();
-      })
-      .then((json: { items: PrefabItem[] }) => {
+    fetchBallestJson<{ items: PrefabItem[] }>(`/api/prefabs${qs}`)
+      .then((json) => {
         if (active) setItems(json.items || []);
       })
       .catch((err) => {

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { ChevronDown, Hammer, Search, Swords, Users, X } from 'lucide-react';
 import { MarbleAvatar } from '../components/MarbleAvatar';
 import { SafeMapImage } from '../components/SafeMapImage';
+import { fetchBallestJson } from '../lib/ballestClient';
 import type { CreatorStat, GlobalPlayerStat } from '../types/ballest';
 
 interface PlayersViewProps {
@@ -64,9 +65,13 @@ export function PlayersView({
           limit: String(limit),
           ...(refreshSignal > 0 ? { refresh: '1' } : {}),
         });
-        const res = await fetch(`/api/players?${params.toString()}`);
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const json = await res.json();
+        const json = await fetchBallestJson<{
+          players?: GlobalPlayerStat[];
+          tracks?: number;
+          maps?: number;
+          totalPlayers?: number;
+          filteredTotal?: number;
+        }>(`/api/players?${params.toString()}`);
         if (active) {
           setPlayers(json.players || []);
           setMeta({
@@ -102,9 +107,11 @@ export function PlayersView({
           limit: String(limit),
           ...(refreshSignal > 0 ? { refresh: '1' } : {}),
         });
-        const res = await fetch(`/api/creators?${params.toString()}`);
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const json = await res.json();
+        const json = await fetchBallestJson<{
+          creators?: CreatorStat[];
+          totalCreators?: number;
+          filteredTotal?: number;
+        }>(`/api/creators?${params.toString()}`);
         if (active) {
           setCreators(json.creators || []);
           setCreatorMeta({

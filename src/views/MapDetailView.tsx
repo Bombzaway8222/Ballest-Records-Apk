@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { ArrowLeft, Bookmark, ExternalLink } from 'lucide-react';
 import { LeaderboardTable } from '../components/LeaderboardTable';
 import { SafeMapImage } from '../components/SafeMapImage';
+import { fetchBallestJson } from '../lib/ballestClient';
 import type { MapDetail } from '../types/ballest';
 import { formatSeconds, formatTimeScore } from '../utils/format';
 
@@ -35,12 +36,8 @@ export function MapDetailView({
     setData(null);
 
     const qs = refreshSignal > 0 ? '?refresh=1' : '';
-    fetch(`/api/map/${encodeURIComponent(pfid)}${qs}`)
-      .then(async (res) => {
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        return res.json();
-      })
-      .then((json: MapDetail) => {
+    fetchBallestJson<MapDetail>(`/api/map/${encodeURIComponent(pfid)}${qs}`)
+      .then((json) => {
         if (active) setData(json);
       })
       .catch((err) => {

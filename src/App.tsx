@@ -4,6 +4,7 @@ import { OfflineIndicator } from './components/OfflineIndicator';
 import { Sidebar, type NavSection } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
 import { useSteamAuth } from './hooks/useSteamAuth';
+import { fetchBallestJson } from './lib/ballestClient';
 import type { OverviewData } from './types/ballest';
 import { buildHashUrl, parseHashState, type AppRoute } from './utils/hashRoute';
 import { CampaignsView } from './views/CampaignsView';
@@ -56,9 +57,9 @@ export default function App() {
     setOverviewLoading(true);
     setOverviewError(null);
     try {
-      const res = await fetch(forceRefresh ? '/api/overview?refresh=1' : '/api/overview');
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const json: OverviewData = await res.json();
+      const json = await fetchBallestJson<OverviewData>(
+        forceRefresh ? '/api/overview?refresh=1' : '/api/overview'
+      );
       setOverview(json);
     } catch (err) {
       setOverviewError(err instanceof Error ? err.message : 'Failed to fetch live overview');

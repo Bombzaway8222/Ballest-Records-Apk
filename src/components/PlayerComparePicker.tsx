@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { Search, User, X } from 'lucide-react';
+import { fetchBallestJson } from '../lib/ballestClient';
 import type { GlobalPlayerStat, PlayerDetailData } from '../types/ballest';
 import { formatPoints } from '../utils/format';
 import { MarbleAvatar } from './MarbleAvatar';
@@ -65,11 +66,10 @@ export function PlayerComparePicker({
     const timer = setTimeout(async () => {
       setSearching(true);
       try {
-        const res = await fetch(
+        const json = await fetchBallestJson<{ players?: GlobalPlayerStat[] }>(
           `/api/players?q=${encodeURIComponent(trimmed)}&sort=wrAll&limit=8`
         );
-        if (res.ok && active) {
-          const json = await res.json();
+        if (active) {
           setResults(json.players || []);
           setOpen(true);
         }

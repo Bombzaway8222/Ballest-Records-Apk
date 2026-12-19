@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { ArrowLeft, Trophy } from 'lucide-react';
 import { LeaderboardTable } from '../components/LeaderboardTable';
 import { SafeMapImage } from '../components/SafeMapImage';
+import { fetchBallestJson } from '../lib/ballestClient';
 import type { CampaignDetailData, CampaignSummary } from '../types/ballest';
 
 interface CampaignsViewProps {
@@ -34,12 +35,8 @@ export function CampaignsView({
     const qs = refreshSignal > 0 ? '?refresh=1' : '';
     if (!selectedSlug) {
       setDetail(null);
-      fetch(`/api/campaigns${qs}`)
-        .then(async (res) => {
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          return res.json();
-        })
-        .then((json: { campaigns: CampaignSummary[] }) => {
+      fetchBallestJson<{ campaigns: CampaignSummary[] }>(`/api/campaigns${qs}`)
+        .then((json) => {
           if (active) setCampaigns(json.campaigns || []);
         })
         .catch((err) => {
@@ -50,12 +47,8 @@ export function CampaignsView({
         });
     } else {
       setDetail(null);
-      fetch(`/api/campaign/${encodeURIComponent(selectedSlug)}${qs}`)
-        .then(async (res) => {
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          return res.json();
-        })
-        .then((json: CampaignDetailData) => {
+      fetchBallestJson<CampaignDetailData>(`/api/campaign/${encodeURIComponent(selectedSlug)}${qs}`)
+        .then((json) => {
           if (active) setDetail(json);
         })
         .catch((err) => {

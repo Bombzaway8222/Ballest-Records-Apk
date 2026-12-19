@@ -33,9 +33,12 @@ export function useSteamAuth() {
   const refreshStatus = useCallback(async () => {
     try {
       const res = await fetch('/api/auth/status', { credentials: 'include' });
-      if (res.ok) {
+      const ct = res.headers.get('content-type') || '';
+      if (res.ok && ct.includes('application/json')) {
         const data = (await res.json()) as { authenticated: boolean; user: SteamAuthUser | null };
         setUser(data.authenticated ? data.user : null);
+      } else {
+        setUser(null);
       }
     } catch {
       // Ignore transient network errors during status check
@@ -79,7 +82,10 @@ export function useSteamAuth() {
     setConnecting(true);
     try {
       const res = await fetch('/api/auth/url', { credentials: 'include' });
-      if (!res.ok) throw new Error('Failed to start Steam sign-in.');
+      const ct = res.headers.get('content-type') || '';
+      if (!res.ok || !ct.includes('application/json')) {
+        throw new Error('Steam sign-in requires the live backend server.');
+      }
       const { url } = (await res.json()) as { url: string };
 
       const popup = window.open(url, 'steam_openid_popup', 'width=650,height=700');

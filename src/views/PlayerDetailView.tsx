@@ -6,6 +6,7 @@ import { PlayerDailySummaryStrip } from '../components/PlayerDailySummaryStrip';
 import { PlayerMadeSection } from '../components/PlayerMadeSection';
 import { PlayerStatsStrip } from '../components/PlayerStatsStrip';
 import { PlayerWorkshopSection } from '../components/PlayerWorkshopSection';
+import { fetchBallestJson } from '../lib/ballestClient';
 import type { PlayerDetailData, PlayerMadeMap } from '../types/ballest';
 import { formatDelta, formatPercentile, formatPoints, formatTimeScore } from '../utils/format';
 
@@ -41,12 +42,8 @@ export function PlayerDetailView({
     setTab('circuit');
 
     const qs = refreshSignal > 0 ? '?refresh=1' : '';
-    fetch(`/api/player/${encodeURIComponent(steamId)}${qs}`)
-      .then(async (res) => {
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        return res.json();
-      })
-      .then((json: PlayerDetailData) => {
+    fetchBallestJson<PlayerDetailData>(`/api/player/${encodeURIComponent(steamId)}${qs}`)
+      .then((json) => {
         if (active) {
           setData(json);
           if (json.runCount === 0 && json.workshop.length > 0) {

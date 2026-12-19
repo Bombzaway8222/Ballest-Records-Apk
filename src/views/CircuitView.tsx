@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { LeaderboardTable } from '../components/LeaderboardTable';
 import { SafeMapImage } from '../components/SafeMapImage';
+import { fetchBallestJson } from '../lib/ballestClient';
 import type { CircuitBoardData } from '../types/ballest';
 import { formatSeconds } from '../utils/format';
 
@@ -44,12 +45,8 @@ export function CircuitView({
       ...(refreshSignal > 0 ? { refresh: '1' } : {}),
     });
 
-    fetch(`/api/circuit?${params.toString()}`)
-      .then(async (res) => {
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        return res.json();
-      })
-      .then((json: CircuitBoardData) => {
+    fetchBallestJson<CircuitBoardData>(`/api/circuit?${params.toString()}`)
+      .then((json) => {
         if (active) setData(json);
       })
       .catch((err) => {

@@ -49,18 +49,31 @@ function setCached<T>(key: string, data: T): T {
   return data;
 }
 
+export type HtmlFetcher = (path: string, fullUrl: string) => Promise<string>;
+
+let customHtmlFetcher: HtmlFetcher | null = null;
+
+export function setHtmlFetcher(fetcher: HtmlFetcher | null): void {
+  customHtmlFetcher = fetcher;
+}
+
 async function fetchFlightChunks(path: string): Promise<{ html: string; lines: string[]; full: string }> {
   const url = `${BASE_URL}${path}`;
-  const res = await fetch(url, {
-    headers: {
-      'User-Agent': 'BallestRecordsReader/1.0 (+https://ballestrecords.com/)',
-      'Accept': 'text/html,application/xhtml+xml',
-    },
-  });
-  if (!res.ok) {
-    throw new Error(`Upstream HTTP ${res.status} fetching ${path}`);
+  let html: string;
+  if (customHtmlFetcher) {
+    html = await customHtmlFetcher(path, url);
+  } else {
+    const res = await fetch(url, {
+      headers: {
+        'User-Agent': 'BallestRecordsReader/1.0 (+https://ballestrecords.com/)',
+        'Accept': 'text/html,application/xhtml+xml',
+      },
+    });
+    if (!res.ok) {
+      throw new Error(`Upstream HTTP ${res.status} fetching ${path}`);
+    }
+    html = await res.text();
   }
-  const html = await res.text();
   const chunks: string[] = [];
   const regex = /self\.__next_f\.push\(\[1,"([\s\S]*?)"\]\)/g;
   let match: RegExpExecArray | null;

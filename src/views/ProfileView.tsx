@@ -8,6 +8,7 @@ import { PlayerStatsStrip } from '../components/PlayerStatsStrip';
 import { PlayerWorkshopSection } from '../components/PlayerWorkshopSection';
 import { SafeMapImage } from '../components/SafeMapImage';
 import type { SteamAuthUser } from '../hooks/useSteamAuth';
+import { fetchBallestJson } from '../lib/ballestClient';
 import type { MapDetail, PlayerDetailData, PlayerMadeMap } from '../types/ballest';
 import { formatDelta, formatPercentile, formatPoints, formatTimeScore } from '../utils/format';
 
@@ -57,15 +58,8 @@ export function ProfileView({
     setLoadingStats(true);
     setStatsError(null);
     const qs = refreshSignal > 0 ? '?refresh=1' : '';
-    fetch(`/api/player/${encodeURIComponent(steamId)}${qs}`)
-      .then(async (res) => {
-        if (!res.ok) {
-          const body = await res.json().catch(() => null);
-          throw new Error(body?.error || `HTTP ${res.status}`);
-        }
-        return res.json() as Promise<PlayerDetailData>;
-      })
-      .then((json: PlayerDetailData) => {
+    fetchBallestJson<PlayerDetailData>(`/api/player/${encodeURIComponent(steamId)}${qs}`)
+      .then((json) => {
         if (active) {
           setPlayerData(json);
           if (json.runCount === 0 && json.workshop.length > 0) {
@@ -95,9 +89,7 @@ export function ProfileView({
     let active = true;
     Promise.all(
       user.savedMapPfids.slice(0, 12).map((pfid) =>
-        fetch(`/api/map/${encodeURIComponent(pfid)}`)
-          .then((res) => (res.ok ? (res.json() as Promise<MapDetail>) : null))
-          .catch(() => null)
+        fetchBallestJson<MapDetail>(`/api/map/${encodeURIComponent(pfid)}`).catch(() => null)
       )
     ).then((results) => {
       if (active) {

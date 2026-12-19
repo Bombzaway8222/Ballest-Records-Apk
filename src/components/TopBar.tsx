@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { LogIn, Menu, RefreshCw, Search, X } from 'lucide-react';
 import type { SteamAuthUser } from '../hooks/useSteamAuth';
+import { fetchBallestJson } from '../lib/ballestClient';
 import type { GlobalPlayerStat, WorkshopMapItem } from '../types/ballest';
 import { formatTimeScore } from '../utils/format';
 import { MarbleAvatar } from './MarbleAvatar';
@@ -98,12 +99,14 @@ export function TopBar({
     const timer = setTimeout(async () => {
       setLoading(true);
       try {
-        const res = await fetch(`/api/search?q=${encodeURIComponent(trimmed)}`);
-        if (res.ok) {
-          const data = await res.json();
-          setResults({ maps: data.maps || [], players: data.players || [] });
-          setOpen(true);
-        }
+        const data = await fetchBallestJson<{
+          maps?: WorkshopMapItem[];
+          players?: GlobalPlayerStat[];
+        }>(`/api/search?q=${encodeURIComponent(trimmed)}`);
+        setResults({ maps: data.maps || [], players: data.players || [] });
+        setOpen(true);
+      } catch {
+        setResults({ maps: [], players: [] });
       } finally {
         setLoading(false);
       }

@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { LeaderboardTable } from '../components/LeaderboardTable';
 import { MarbleAvatar } from '../components/MarbleAvatar';
 import { SafeMapImage } from '../components/SafeMapImage';
+import { fetchBallestJson } from '../lib/ballestClient';
 import type { DailyChallengeData, DailyStandingPlayer } from '../types/ballest';
 import { formatSeconds, formatTimeScore } from '../utils/format';
 
@@ -36,12 +37,8 @@ export function DailyView({
       if (refreshSignal > 0) params.set('refresh', '1');
       const qs = params.toString() ? `?${params.toString()}` : '';
 
-      fetch(`/api/daily${qs}`)
-        .then(async (res) => {
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          return res.json();
-        })
-        .then((json: DailyChallengeData) => {
+      fetchBallestJson<DailyChallengeData>(`/api/daily${qs}`)
+        .then((json) => {
           if (active) setDailyData(json);
         })
         .catch((err) => {
@@ -52,12 +49,8 @@ export function DailyView({
         });
     } else {
       const qs = refreshSignal > 0 ? '?refresh=1' : '';
-      fetch(`/api/daily/standings${qs}`)
-        .then(async (res) => {
-          if (!res.ok) throw new Error(`HTTP ${res.status}`);
-          return res.json();
-        })
-        .then((json: { players: DailyStandingPlayer[] }) => {
+      fetchBallestJson<{ players: DailyStandingPlayer[] }>(`/api/daily/standings${qs}`)
+        .then((json) => {
           if (active) setStandings(json.players || []);
         })
         .catch((err) => {
