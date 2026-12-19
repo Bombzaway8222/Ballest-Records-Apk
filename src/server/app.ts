@@ -1,4 +1,3 @@
-import crypto from 'node:crypto';
 import fs from 'node:fs';
 import express from 'express';
 import cookieParser from 'cookie-parser';
@@ -22,14 +21,17 @@ import {
   SESSION_COOKIE_NAME,
   STATE_COOKIE_NAME,
   buildSteamOpenIdUrl,
+  clearAuthCookie,
   consumeSteamAuthState,
+  createSignedSessionToken,
   createSteamAuthState,
   deleteSteamSession,
   fetchSteamUserProfile,
   getSteamSession,
   isAllowedRequestOrigin,
   renderOAuthCallbackHtml,
-  saveSteamSession,
+  resolveRequestOrigin,
+  setAuthCookie,
   verifySteamOpenIdAssertion,
 } from './steamAuth.ts';
 
@@ -47,20 +49,6 @@ export const app = express();
 app.set('trust proxy', 1);
 app.use(express.json());
 app.use(cookieParser());
-
-const BASE_COOKIE_OPTIONS = {
-  httpOnly: true,
-  secure: true,
-  sameSite: 'none' as const,
-  path: '/',
-};
-
-const STATE_COOKIE_OPTIONS = {
-  httpOnly: true,
-  secure: true,
-  sameSite: 'none' as const,
-  path: '/auth/callback',
-};
 
 function parseRefresh(req: express.Request): boolean {
   return req.query.refresh === '1' || req.query.refresh === 'true';
@@ -329,36 +317,96 @@ app.get('/api/search', async (req, res) => {
 });
 
 // Steam OpenID 2.0 + Steam Web API Auth Routes
-app.get('/api/auth/url', (_req, res) => {
-  const { state, nonce } = createSteamAuthState();
-  res.cookie(STATE_COOKIE_NAME, nonce, {
-    ...STATE_COOKIE_OPTIONS,
-    maxAge: 10 * 60 * 1000,
-  });
-  res.json({ url: buildSteamOpenIdUrl(state) });
+app.get('/api/auth/url', (req, res) => {
+  const requestedOrigin = typeof req.query['origin'] === 'string' ? req.query['origin'] : undefined;
+  const origin = resolveRequestOrigin(req, requestedOrigin);
+  const { state, nonce } = createSteamAuthState(origin);
+  setAuthCookie(res, req, STATE_COOKIE_NAME, nonce, 10 * 60);
+  res.json({ url: buildSteamOpenIdUrl(state, origin) });
 });
 
 app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
+  const currentOrigin = resolveRequestOrigin(req);
   const state = typeof req.query['state'] === 'string' ? req.query['state'] : undefined;
   const stateNonce = req.cookies?.[STATE_COOKIE_NAME] as string | undefined;
+  const openidMode = typeof req.query['openid.mode'] === 'string' ? req.query['openid.mode'] : '';
+  const openidError = typeof req.query['openid.error'] === 'string' ? req.query['openid.error'] : '';
 
-  res.clearCookie(STATE_COOKIE_NAME, STATE_COOKIE_OPTIONS);
+  clearAuthCookie(res, req, STATE_COOKIE_NAME);
 
-  if (!consumeSteamAuthState(state, stateNonce)) {
+  if (openidMode === 'cancel') {
     res
       .status(400)
       .type('html')
-      .send(renderOAuthCallbackHtml(false, 'Invalid or expired Steam authentication state.'));
+      .send(renderOAuthCallbackHtml(false, 'Steam sign-in was cancelled. No changes were made.', 'cancelled'));
+    return;
+  }
+
+  if (openidMode === 'error' || openidError) {
+    res
+      .status(400)
+      .type('html')
+      .send(
+        renderOAuthCallbackHtml(
+          false,
+          openidError ? `Steam returned an error: ${openidError}` : 'Steam returned an error during sign-in.',
+          'steam_error',
+        ),
+      );
+    return;
+  }
+
+  if (
+    !state ||
+    typeof req.query['openid.claimed_id'] !== 'string' ||
+    typeof req.query['openid.identity'] !== 'string' ||
+    typeof req.query['openid.sig'] !== 'string' ||
+    typeof req.query['openid.signed'] !== 'string'
+  ) {
+    res
+      .status(400)
+      .type('html')
+      .send(
+        renderOAuthCallbackHtml(
+          false,
+          'Steam did not return all required sign-in parameters. Please return to the app and try signing in again.',
+          'missing_params',
+        ),
+      );
+    return;
+  }
+
+  const stateResult = consumeSteamAuthState(state, stateNonce, currentOrigin);
+  if (!stateResult.valid || !stateResult.origin) {
+    res
+      .status(400)
+      .type('html')
+      .send(
+        renderOAuthCallbackHtml(
+          false,
+          'Your Steam sign-in session expired or cookies were blocked. Please return to the app and try again.',
+          'invalid_state',
+        ),
+      );
     return;
   }
 
   try {
-    const steamId = await verifySteamOpenIdAssertion(req.query as Record<string, unknown>);
+    const steamId = await verifySteamOpenIdAssertion(
+      req.query as Record<string, unknown>,
+      stateResult.origin,
+    );
     if (!steamId) {
       res
         .status(400)
         .type('html')
-        .send(renderOAuthCallbackHtml(false, 'Steam OpenID verification was cancelled or invalid.'));
+        .send(
+          renderOAuthCallbackHtml(
+            false,
+            'Steam could not verify your sign-in response. Please return to the app and try again.',
+            'verification_failed',
+          ),
+        );
       return;
     }
 
@@ -366,19 +414,21 @@ app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
     const existingSaved = savedMapsBySteamId.get(steamId) || [];
     user.savedMapPfids = [...existingSaved];
 
-    const sessionId = crypto.randomBytes(32).toString('hex');
-    saveSteamSession(sessionId, user);
-    res.cookie(SESSION_COOKIE_NAME, sessionId, {
-      ...BASE_COOKIE_OPTIONS,
-      maxAge: 7 * 24 * 60 * 60 * 1000,
-    });
+    const sessionToken = createSignedSessionToken(user);
+    setAuthCookie(res, req, SESSION_COOKIE_NAME, sessionToken, 7 * 24 * 60 * 60);
     res.type('html').send(renderOAuthCallbackHtml(true));
   } catch (err) {
     console.error('Steam callback error:', err);
     res
       .status(500)
       .type('html')
-      .send(renderOAuthCallbackHtml(false, 'Steam sign-in failed. Please try again.'));
+      .send(
+        renderOAuthCallbackHtml(
+          false,
+          'Steam sign-in ran into a server error. Please return to the app and try again.',
+          'server_error',
+        ),
+      );
   }
 });
 
@@ -397,18 +447,24 @@ app.get('/api/auth/status', (req, res) => {
 });
 
 app.post('/api/auth/logout', (req, res) => {
-  if (!isAllowedRequestOrigin(req.headers.origin)) {
+  const originOk = req.headers.origin
+    ? isAllowedRequestOrigin(req)
+    : req.headers['x-requested-with'] === 'XMLHttpRequest';
+  if (!originOk) {
     res.status(403).json({ error: 'Forbidden origin' });
     return;
   }
   const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
   deleteSteamSession(sid);
-  res.clearCookie(SESSION_COOKIE_NAME, BASE_COOKIE_OPTIONS);
+  clearAuthCookie(res, req, SESSION_COOKIE_NAME);
   res.json({ ok: true });
 });
 
 app.post('/api/profile/saved-maps', (req, res) => {
-  if (!isAllowedRequestOrigin(req.headers.origin)) {
+  const originOk = req.headers.origin
+    ? isAllowedRequestOrigin(req)
+    : req.headers['x-requested-with'] === 'XMLHttpRequest';
+  if (!originOk) {
     res.status(403).json({ error: 'Forbidden origin' });
     return;
   }
@@ -428,6 +484,8 @@ app.post('/api/profile/saved-maps', (req, res) => {
   const next = exists ? current.filter((id) => id !== pfid) : [pfid, ...current].slice(0, 100);
   savedMapsBySteamId.set(user.steamId, next);
   user.savedMapPfids = next;
+  const updatedToken = createSignedSessionToken(user);
+  setAuthCookie(res, req, SESSION_COOKIE_NAME, updatedToken, 7 * 24 * 60 * 60);
   res.json({ savedMapPfids: next });
 });
 

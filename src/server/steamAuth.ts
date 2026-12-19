@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import type express from 'express';
 import { fetchPlayerDetail } from './ballestScraper.ts';
 
 const STATE_TTL_MS = 10 * 60 * 1000; // 10 minutes
@@ -21,6 +22,7 @@ export interface SteamUserProfile {
 
 interface PendingStateEntry {
   nonceHash: string;
+  origin: string;
   expiresAt: number;
 }
 
@@ -32,10 +34,20 @@ interface SessionEntry {
 const globalStore = globalThis as typeof globalThis & {
   __steamPendingStates?: Map<string, PendingStateEntry>;
   __steamSessions?: Map<string, SessionEntry>;
+  __steamSigningSecret?: string;
 };
 
 const pendingStates = (globalStore.__steamPendingStates ??= new Map());
 const sessions = (globalStore.__steamSessions ??= new Map());
+
+function getSigningSecret(): string {
+  const configured = process.env['SESSION_SECRET']?.trim() || process.env['STEAM_API_KEY']?.trim();
+  if (configured) return configured;
+  if (!globalStore.__steamSigningSecret) {
+    globalStore.__steamSigningSecret = crypto.randomBytes(32).toString('hex');
+  }
+  return globalStore.__steamSigningSecret;
+}
 
 export function getAppUrl(): string {
   const vercelHost = process.env['VERCEL_PROJECT_PRODUCTION_URL'] || process.env['VERCEL_URL'];
@@ -49,19 +61,131 @@ export function getExpectedOrigin(): string {
   return new URL(getAppUrl()).origin;
 }
 
-export function isAllowedRequestOrigin(originHeader: string | undefined): boolean {
-  return Boolean(originHeader && originHeader === getExpectedOrigin());
+function getHeaderFirstValue(value: string | string[] | undefined): string {
+  if (Array.isArray(value)) return (value[0] || '').split(',')[0].trim();
+  return (value || '').split(',')[0].trim();
 }
 
-export function getRedirectUri(callbackPath = '/auth/callback'): string {
-  return `${getAppUrl()}${callbackPath}`;
+export function isHttpsRequest(req: express.Request): boolean {
+  const proto = getHeaderFirstValue(req.headers['x-forwarded-proto']).toLowerCase();
+  if (proto === 'https') return true;
+  if (proto === 'http') return false;
+  if (req.secure) return true;
+  const host = getHeaderFirstValue(req.headers['x-forwarded-host']) || getHeaderFirstValue(req.headers['host']);
+  if (host && !/^localhost(:\d+)?$|^127\.0\.0\.1(:\d+)?$/i.test(host)) {
+    return true;
+  }
+  return process.env['NODE_ENV'] === 'production';
+}
+
+export function deriveRequestOrigin(req: express.Request): string {
+  const host =
+    getHeaderFirstValue(req.headers['x-forwarded-host']) ||
+    getHeaderFirstValue(req.headers['host']);
+  if (host) {
+    const proto = isHttpsRequest(req) ? 'https' : 'http';
+    try {
+      return new URL(`${proto}://${host}`).origin;
+    } catch {
+      // Fall through to configured app URL
+    }
+  }
+  return getExpectedOrigin();
+}
+
+/**
+ * Resolves the active origin dynamically from the live request (and optionally
+ * the client's window.location.origin), only accepting requestedOrigin when it
+ * strictly matches the request host or configured APP_URL.
+ */
+export function resolveRequestOrigin(
+  req: express.Request,
+  requestedOrigin?: string,
+): string {
+  const derived = deriveRequestOrigin(req);
+  const configured = getExpectedOrigin();
+  if (requestedOrigin) {
+    try {
+      const parsed = new URL(requestedOrigin);
+      if (
+        (parsed.protocol === 'https:' || parsed.protocol === 'http:') &&
+        (parsed.origin === derived || parsed.origin === configured)
+      ) {
+        return parsed.origin;
+      }
+    } catch {
+      // Ignore malformed origin parameter
+    }
+  }
+  return derived;
+}
+
+export function isAllowedRequestOrigin(req: express.Request): boolean {
+  const originHeader = req.headers.origin;
+  if (!originHeader) return false;
+  const derived = deriveRequestOrigin(req);
+  const configured = getExpectedOrigin();
+  return originHeader === derived || originHeader === configured;
+}
+
+export function setAuthCookie(
+  res: express.Response,
+  req: express.Request,
+  name: string,
+  value: string,
+  maxAgeSeconds: number,
+): void {
+  const parts = [
+    `${name}=${encodeURIComponent(value)}`,
+    'Path=/',
+    `Max-Age=${Math.max(0, Math.floor(maxAgeSeconds))}`,
+    'HttpOnly',
+    'SameSite=None',
+    'Partitioned',
+  ];
+  if (isHttpsRequest(req)) {
+    parts.push('Secure');
+  }
+  res.append('Set-Cookie', parts.join('; '));
+}
+
+export function clearAuthCookie(
+  res: express.Response,
+  req: express.Request,
+  name: string,
+): void {
+  setAuthCookie(res, req, name, '', 0);
 }
 
 function sha256Hex(value: string): string {
   return crypto.createHash('sha256').update(value, 'utf8').digest('hex');
 }
 
-export function createSteamAuthState(): { state: string; nonce: string } {
+function signPayload(data: string): string {
+  return crypto
+    .createHmac('sha256', getSigningSecret())
+    .update(data, 'utf8')
+    .digest('base64url');
+}
+
+function verifySignedPayload<T>(token: string): T | null {
+  const dotIdx = token.lastIndexOf('.');
+  if (dotIdx <= 0) return null;
+  const encoded = token.slice(0, dotIdx);
+  const signature = token.slice(dotIdx + 1);
+  const expected = signPayload(encoded);
+  const actualBuf = Buffer.from(signature, 'utf8');
+  const expectedBuf = Buffer.from(expected, 'utf8');
+  if (actualBuf.length !== expectedBuf.length) return null;
+  if (!crypto.timingSafeEqual(actualBuf, expectedBuf)) return null;
+  try {
+    return JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as T;
+  } catch {
+    return null;
+  }
+}
+
+export function createSteamAuthState(origin: string): { state: string; nonce: string } {
   const now = Date.now();
   for (const [key, entry] of pendingStates.entries()) {
     if (entry.expiresAt <= now) pendingStates.delete(key);
@@ -72,36 +196,60 @@ export function createSteamAuthState(): { state: string; nonce: string } {
     pendingStates.delete(oldestKey);
   }
 
-  const state = crypto.randomBytes(32).toString('hex');
-  const nonce = crypto.randomBytes(32).toString('hex');
-  pendingStates.set(state, {
-    nonceHash: sha256Hex(nonce),
-    expiresAt: now + STATE_TTL_MS,
-  });
+  const id = crypto.randomBytes(16).toString('hex');
+  const nonce = crypto.randomBytes(24).toString('hex');
+  const nonceHash = sha256Hex(nonce);
+  const expiresAt = now + STATE_TTL_MS;
+
+  pendingStates.set(id, { nonceHash, origin, expiresAt });
+
+  const encoded = Buffer.from(
+    JSON.stringify({ id, nonceHash, origin, exp: expiresAt }),
+    'utf8',
+  ).toString('base64url');
+  const state = `${encoded}.${signPayload(encoded)}`;
   return { state, nonce };
 }
 
 export function consumeSteamAuthState(
   incomingState: string | undefined,
   cookieNonce: string | undefined,
-): boolean {
-  if (!incomingState || !cookieNonce) return false;
-  const entry = pendingStates.get(incomingState);
-  if (!entry) return false;
-  pendingStates.delete(incomingState); // Single-use
-  if (entry.expiresAt <= Date.now()) return false;
+  currentOrigin: string,
+): { valid: boolean; origin: string | null } {
+  if (!incomingState || !cookieNonce) {
+    return { valid: false, origin: null };
+  }
 
-  const expectedBuf = Buffer.from(entry.nonceHash, 'utf8');
-  const actualBuf = Buffer.from(sha256Hex(cookieNonce), 'utf8');
-  return (
-    expectedBuf.length === actualBuf.length &&
-    crypto.timingSafeEqual(expectedBuf, actualBuf)
-  );
+  const parsed = verifySignedPayload<{
+    id: string;
+    nonceHash: string;
+    origin: string;
+    exp: number;
+  }>(incomingState);
+
+  if (parsed && parsed.exp > Date.now()) {
+    const stored = pendingStates.get(parsed.id);
+    if (stored) {
+      pendingStates.delete(parsed.id); // Single-use when same instance
+    }
+    if (parsed.origin !== currentOrigin) {
+      return { valid: false, origin: null };
+    }
+    const expectedBuf = Buffer.from(parsed.nonceHash, 'utf8');
+    const actualBuf = Buffer.from(sha256Hex(cookieNonce), 'utf8');
+    const valid =
+      expectedBuf.length === actualBuf.length &&
+      crypto.timingSafeEqual(expectedBuf, actualBuf);
+    return { valid, origin: valid ? parsed.origin : null };
+  }
+
+  return { valid: false, origin: null };
 }
 
-export function buildSteamOpenIdUrl(state: string): string {
-  const returnTo = `${getRedirectUri('/auth/callback')}?state=${encodeURIComponent(state)}`;
-  const realm = getAppUrl();
+export function buildSteamOpenIdUrl(state: string, origin: string): string {
+  const safeOrigin = new URL(origin).origin;
+  const returnTo = `${safeOrigin}/auth/callback?state=${encodeURIComponent(state)}`;
+  const realm = safeOrigin;
   const params = new URLSearchParams({
     'openid.ns': 'http://specs.openid.net/auth/2.0',
     'openid.mode': 'checkid_setup',
@@ -115,6 +263,7 @@ export function buildSteamOpenIdUrl(state: string): string {
 
 export async function verifySteamOpenIdAssertion(
   query: Record<string, unknown>,
+  expectedOrigin: string,
 ): Promise<string | null> {
   const claimedId = typeof query['openid.claimed_id'] === 'string' ? query['openid.claimed_id'] : '';
   const identity = typeof query['openid.identity'] === 'string' ? query['openid.identity'] : '';
@@ -129,7 +278,7 @@ export async function verifySteamOpenIdAssertion(
   const steamId = idMatch[1];
 
   try {
-    const expectedReturn = new URL(getRedirectUri('/auth/callback'));
+    const expectedReturn = new URL(`${expectedOrigin}/auth/callback`);
     const actualReturn = new URL(returnTo);
     const actualPath = actualReturn.pathname.replace(/\/+$/, '');
     const expectedPath = expectedReturn.pathname.replace(/\/+$/, '');
@@ -161,7 +310,7 @@ export async function verifySteamOpenIdAssertion(
     method: 'POST',
     headers: {
       'Content-Type': 'application/x-www-form-urlencoded',
-      'Accept': 'text/plain',
+      Accept: 'text/plain',
     },
     body: params.toString(),
     signal: AbortSignal.timeout(10_000),
@@ -264,7 +413,7 @@ export async function fetchSteamUserProfile(steamId: string): Promise<SteamUserP
   }
 }
 
-export function saveSteamSession(sessionId: string, user: SteamUserProfile): void {
+export function createSignedSessionToken(user: SteamUserProfile): string {
   const now = Date.now();
   for (const [key, entry] of sessions.entries()) {
     if (entry.expiresAt <= now) sessions.delete(key);
@@ -274,52 +423,107 @@ export function saveSteamSession(sessionId: string, user: SteamUserProfile): voi
     if (!oldestKey) break;
     sessions.delete(oldestKey);
   }
-  sessions.set(sessionId, { user, expiresAt: now + SESSION_TTL_MS });
+
+  const expiresAt = now + SESSION_TTL_MS;
+  const payload = Buffer.from(
+    JSON.stringify({ user, exp: expiresAt }),
+    'utf8',
+  ).toString('base64url');
+  const token = `${payload}.${signPayload(payload)}`;
+  sessions.set(token, { user, expiresAt });
+  return token;
 }
 
-export function getSteamSession(sessionId: string | undefined): SteamUserProfile | null {
-  if (!sessionId) return null;
-  const entry = sessions.get(sessionId);
-  if (!entry) return null;
-  if (entry.expiresAt <= Date.now()) {
-    sessions.delete(sessionId);
+export function getSteamSession(sessionToken: string | undefined): SteamUserProfile | null {
+  if (!sessionToken) return null;
+
+  const entry = sessions.get(sessionToken);
+  if (entry) {
+    if (entry.expiresAt <= Date.now()) {
+      sessions.delete(sessionToken);
+      return null;
+    }
+    return entry.user;
+  }
+
+  // Stateless fallback across serverless cold starts / multiple instances
+  const verified = verifySignedPayload<{ user: SteamUserProfile; exp: number }>(sessionToken);
+  if (!verified || verified.exp <= Date.now() || !verified.user?.steamId) {
     return null;
   }
-  return entry.user;
+  return verified.user;
 }
 
-export function deleteSteamSession(sessionId: string | undefined): void {
-  if (sessionId) sessions.delete(sessionId);
+export function deleteSteamSession(sessionToken: string | undefined): void {
+  if (sessionToken) sessions.delete(sessionToken);
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
 }
 
 export function renderOAuthCallbackHtml(
   success: boolean,
   errorMessage?: string,
+  errorCode = 'auth_failed',
 ): string {
-  const payload = success
-    ? { type: 'OAUTH_AUTH_SUCCESS' }
-    : { type: 'OAUTH_AUTH_ERROR', error: errorMessage || 'Steam authentication failed' };
-  const safeJson = JSON.stringify(payload).replace(/</g, '\\u003c');
-  const statusText = success
-    ? 'Steam authentication successful. This window will close automatically.'
-    : 'Steam authentication failed. You can close this window and try again.';
+  if (success) {
+    return `<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta http-equiv="refresh" content="1;url=/?auth=success" />
+    <title>Signed In — Ballest Records</title>
+    <style>
+      body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0b0f17;color:#f1f5f9;font-family:system-ui,-apple-system,sans-serif;padding:24px;box-sizing:border-box}
+      .card{max-width:420px;width:100%;background:#111827;border:1px solid #1f2937;border-radius:16px;padding:24px;text-align:center}
+      h1{margin:0 0 8px;font-size:20px}
+      p{margin:0 0 20px;font-size:14px;color:#94a3b8;line-height:1.5}
+      a{display:inline-block;padding:10px 18px;border-radius:10px;background:#f59e0b;color:#0b0f17;font-weight:600;text-decoration:none;font-size:14px}
+    </style>
+  </head>
+  <body>
+    <main class="card">
+      <h1>Signed in with Steam</h1>
+      <p>Returning you to Ballest Records…</p>
+      <a href="/?auth=success">Continue to App</a>
+    </main>
+    <script>
+      window.location.replace('/?auth=success');
+    </script>
+  </body>
+</html>`;
+  }
+
+  const safeMsg = escapeHtml(errorMessage || 'Steam sign-in failed. Please try again.');
+  const returnHref = `/?auth_error=${encodeURIComponent(errorCode)}`;
 
   return `<!doctype html>
-<html>
-  <head><meta charset="utf-8" /><title>Steam Sign-In</title></head>
-  <body style="font-family:system-ui,sans-serif;background:#0b0f17;color:#f1f5f9;padding:24px;">
-    <script>
-      (function () {
-        var msg = ${safeJson};
-        if (window.opener) {
-          window.opener.postMessage(msg, window.location.origin);
-          window.close();
-        } else {
-          window.location.href = '/';
-        }
-      })();
-    </script>
-    <p>${statusText}</p>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Steam Sign-In Issue — Ballest Records</title>
+    <style>
+      body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0b0f17;color:#f1f5f9;font-family:system-ui,-apple-system,sans-serif;padding:24px;box-sizing:border-box}
+      .card{max-width:420px;width:100%;background:#111827;border:1px solid #7f1d1d;border-radius:16px;padding:24px;text-align:center}
+      h1{margin:0 0 10px;font-size:20px;color:#fecaca}
+      p{margin:0 0 22px;font-size:14px;color:#cbd5e1;line-height:1.5}
+      a{display:inline-block;padding:11px 20px;border-radius:10px;background:#f59e0b;color:#0b0f17;font-weight:600;text-decoration:none;font-size:14px}
+    </style>
+  </head>
+  <body>
+    <main class="card">
+      <h1>Steam Sign-In Failed</h1>
+      <p>${safeMsg}</p>
+      <a href="${escapeHtml(returnHref)}">Return to App</a>
+    </main>
   </body>
 </html>`;
 }

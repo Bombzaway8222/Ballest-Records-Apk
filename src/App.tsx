@@ -205,7 +205,7 @@ export default function App() {
           onOpenProfile={() => handleSelectSection('profile')}
         />
 
-        {authError && route.kind === 'section' && route.section !== 'profile' && (
+        {authError && !(route.kind === 'section' && route.section === 'profile') && (
           <div className="max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 pt-4">
             <div
               role="alert"
