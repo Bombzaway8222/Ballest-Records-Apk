@@ -3,7 +3,7 @@ import type express from 'express';
 import { fetchPlayerDetail } from './ballestScraper.ts';
 
 const STATE_TTL_MS = 10 * 60 * 1000; // 10 minutes
-const EXCHANGE_TTL_MS = 2 * 60 * 1000; // 2 minutes
+const EXCHANGE_TTL_MS = 5 * 60 * 1000; // 5 minutes
 const NONCE_GUARD_TTL_MS = 60 * 1000; // 60 seconds dedupe for concurrent/duplicate callback hits
 const MAX_PENDING_STATES = 1000;
 const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
@@ -571,37 +571,42 @@ export function renderOAuthCallbackSuccessHtml(
   const safeWebHref = escapeHtml(webRedirectUrl);
   const safeIntentHref = escapeHtml(intentUrl);
   const safeWebJs = JSON.stringify(webRedirectUrl).replace(/</g, '\\u003c');
-  const safeIntentJs = JSON.stringify(intentUrl).replace(/</g, '\\u003c');
 
   return `<!doctype html>
 <html lang="en">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <title>Signed In — Ballest Records</title>
     <style>
-      body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0b0f17;color:#f1f5f9;font-family:system-ui,-apple-system,sans-serif;padding:24px;box-sizing:border-box}
-      .card{max-width:420px;width:100%;background:#111827;border:1px solid #1f2937;border-radius:16px;padding:24px;text-align:center}
-      h1{margin:0 0 8px;font-size:20px}
-      p{margin:0 0 20px;font-size:14px;color:#94a3b8;line-height:1.5}
-      .actions{display:flex;flex-direction:column;gap:10px;align-items:center}
-      .btn-primary{display:inline-block;width:100%;box-sizing:border-box;padding:12px 18px;border-radius:10px;background:#f59e0b;color:#0b0f17;font-weight:700;text-decoration:none;font-size:14px}
-      .btn-secondary{display:inline-block;width:100%;box-sizing:border-box;padding:10px 18px;border-radius:10px;background:#1f2937;color:#e2e8f0;font-weight:600;text-decoration:none;font-size:13px;border:1px solid #334155}
+      *{box-sizing:border-box}
+      body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0b0f17;color:#f1f5f9;font-family:system-ui,-apple-system,sans-serif;padding:24px}
+      .overlay{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:radial-gradient(circle at top,#1e293b 0%,#0b0f17 65%);padding:24px}
+      .card{max-width:420px;width:100%;background:#111827;border:1px solid #334155;border-radius:20px;padding:32px 24px;text-align:center;box-shadow:0 24px 60px rgba(0,0,0,0.55)}
+      .badge{width:56px;height:56px;margin:0 auto 16px;border-radius:999px;background:rgba(16,185,129,0.16);border:1px solid rgba(16,185,129,0.4);display:flex;align-items:center;justify-content:center;color:#34d399;font-size:28px;font-weight:700}
+      h1{margin:0 0 8px;font-size:24px;letter-spacing:-0.01em}
+      p{margin:0 0 26px;font-size:15px;color:#94a3b8;line-height:1.5}
+      .actions{display:flex;flex-direction:column;gap:14px;align-items:center}
+      .btn-primary{display:block;width:100%;padding:18px 22px;border-radius:14px;background:#f59e0b;color:#0b0f17;font-weight:800;text-decoration:none;font-size:17px;letter-spacing:0.01em;box-shadow:0 8px 24px rgba(245,158,11,0.3)}
+      .btn-primary:active{transform:scale(0.98)}
+      .btn-secondary{display:inline-block;padding:10px 18px;border-radius:10px;color:#cbd5e1;font-weight:500;text-decoration:underline;text-underline-offset:3px;font-size:14px}
     </style>
   </head>
   <body>
-    <main class="card">
-      <h1>Signed in with Steam</h1>
-      <p id="status-text">Returning you to Ballest Records…</p>
-      <div class="actions">
-        <a id="open-app-btn" class="btn-primary" href="${safeIntentHref}" style="display:none">Open in App</a>
-        <a id="continue-web-btn" class="btn-secondary" href="${safeWebHref}">Continue in Browser</a>
+    <main class="overlay">
+      <div class="card">
+        <div class="badge" aria-hidden="true">&#10003;</div>
+        <h1>Signed in with Steam</h1>
+        <p id="status-text">Returning you to Ballest Records…</p>
+        <div class="actions">
+          <a id="open-app-btn" class="btn-primary" href="${safeIntentHref}" style="display:none">Tap to Return to App</a>
+          <a id="continue-web-btn" class="btn-secondary" href="${safeWebHref}">Continue in Browser</a>
+        </div>
       </div>
     </main>
     <script>
       (function () {
         var webUrl = ${safeWebJs};
-        var intentUrl = ${safeIntentJs};
         var ua = navigator.userAgent || '';
         var isAndroid = /Android/i.test(ua);
         var isStandalone = Boolean(window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
@@ -611,11 +616,8 @@ export function renderOAuthCallbackSuccessHtml(
         if (isAndroidMobileChrome) {
           var appBtn = document.getElementById('open-app-btn');
           var statusEl = document.getElementById('status-text');
-          if (appBtn) appBtn.style.display = 'inline-block';
-          if (statusEl) statusEl.textContent = 'Opening the Ballest Records app. Tap below if it does not open automatically.';
-          window.setTimeout(function () {
-            window.location.href = intentUrl;
-          }, 100);
+          if (appBtn) appBtn.style.display = 'block';
+          if (statusEl) statusEl.textContent = 'Your Steam login is verified. Tap below to open the Ballest Records app.';
         } else {
           window.location.replace(webUrl);
         }
