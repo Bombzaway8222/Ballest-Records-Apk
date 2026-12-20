@@ -156,9 +156,9 @@ export function useSteamAuth() {
         const params = new URLSearchParams(rawSearch);
         const isCallbackPath = window.location.pathname.replace(/\/+$/, '') === '/auth/callback';
 
-        // 1. Server callback redirected back with short-lived cookieless exchange token
-        if (params.has('auth_exchange')) {
-          const exchangeToken = params.get('auth_exchange') || '';
+        // 1. Server callback / Android intent:// redirected back with short-lived cookieless exchange token
+        if (params.has('steam_token') || params.has('auth_exchange')) {
+          const exchangeToken = params.get('steam_token') || params.get('auth_exchange') || '';
           const dedupeKey = `exchange:${exchangeToken}`;
 
           if (!exchangeToken) {

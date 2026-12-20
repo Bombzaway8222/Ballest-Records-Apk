@@ -555,34 +555,71 @@ function escapeHtml(text: string): string {
     .replace(/'/g, '&#39;');
 }
 
-export function renderOAuthCallbackSuccessHtml(exchangeToken: string): string {
-  const redirectUrl = `/?auth_exchange=${encodeURIComponent(exchangeToken)}`;
-  const safeHref = escapeHtml(redirectUrl);
-  const safeJsUrl = JSON.stringify(redirectUrl).replace(/</g, '\\u003c');
+export const ANDROID_APP_PACKAGE = 'co.median.android.abdrloz';
+
+export function renderOAuthCallbackSuccessHtml(
+  exchangeToken: string,
+  appOrigin: string,
+): string {
+  const safeOrigin = new URL(appOrigin).origin;
+  const host = new URL(safeOrigin).host;
+  const encodedToken = encodeURIComponent(exchangeToken);
+  const webRedirectUrl = `/?steam_token=${encodedToken}`;
+  const fullWebUrl = `${safeOrigin}${webRedirectUrl}`;
+  const intentUrl = `intent://${host}/?steam_token=${encodedToken}#Intent;scheme=https;package=${ANDROID_APP_PACKAGE};S.browser_fallback_url=${encodeURIComponent(fullWebUrl)};end`;
+
+  const safeWebHref = escapeHtml(webRedirectUrl);
+  const safeIntentHref = escapeHtml(intentUrl);
+  const safeWebJs = JSON.stringify(webRedirectUrl).replace(/</g, '\\u003c');
+  const safeIntentJs = JSON.stringify(intentUrl).replace(/</g, '\\u003c');
 
   return `<!doctype html>
 <html lang="en">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta http-equiv="refresh" content="1;url=${safeHref}" />
     <title>Signed In — Ballest Records</title>
     <style>
       body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0b0f17;color:#f1f5f9;font-family:system-ui,-apple-system,sans-serif;padding:24px;box-sizing:border-box}
       .card{max-width:420px;width:100%;background:#111827;border:1px solid #1f2937;border-radius:16px;padding:24px;text-align:center}
       h1{margin:0 0 8px;font-size:20px}
       p{margin:0 0 20px;font-size:14px;color:#94a3b8;line-height:1.5}
-      a{display:inline-block;padding:10px 18px;border-radius:10px;background:#f59e0b;color:#0b0f17;font-weight:600;text-decoration:none;font-size:14px}
+      .actions{display:flex;flex-direction:column;gap:10px;align-items:center}
+      .btn-primary{display:inline-block;width:100%;box-sizing:border-box;padding:12px 18px;border-radius:10px;background:#f59e0b;color:#0b0f17;font-weight:700;text-decoration:none;font-size:14px}
+      .btn-secondary{display:inline-block;width:100%;box-sizing:border-box;padding:10px 18px;border-radius:10px;background:#1f2937;color:#e2e8f0;font-weight:600;text-decoration:none;font-size:13px;border:1px solid #334155}
     </style>
   </head>
   <body>
     <main class="card">
       <h1>Signed in with Steam</h1>
-      <p>Returning you to Ballest Records…</p>
-      <a href="${safeHref}">Continue to App</a>
+      <p id="status-text">Returning you to Ballest Records…</p>
+      <div class="actions">
+        <a id="open-app-btn" class="btn-primary" href="${safeIntentHref}" style="display:none">Open in App</a>
+        <a id="continue-web-btn" class="btn-secondary" href="${safeWebHref}">Continue in Browser</a>
+      </div>
     </main>
     <script>
-      window.location.replace(${safeJsUrl});
+      (function () {
+        var webUrl = ${safeWebJs};
+        var intentUrl = ${safeIntentJs};
+        var ua = navigator.userAgent || '';
+        var isAndroid = /Android/i.test(ua);
+        var isStandalone = Boolean(window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
+        var isWebView = /; wv\\)/i.test(ua) || Boolean(window.navigator.standalone);
+        var isAndroidMobileChrome = isAndroid && !isStandalone && !isWebView;
+
+        if (isAndroidMobileChrome) {
+          var appBtn = document.getElementById('open-app-btn');
+          var statusEl = document.getElementById('status-text');
+          if (appBtn) appBtn.style.display = 'inline-block';
+          if (statusEl) statusEl.textContent = 'Opening the Ballest Records app. Tap below if it does not open automatically.';
+          window.setTimeout(function () {
+            window.location.href = intentUrl;
+          }, 100);
+        } else {
+          window.location.replace(webUrl);
+        }
+      })();
     </script>
   </body>
 </html>`;

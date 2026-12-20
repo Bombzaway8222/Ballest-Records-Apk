@@ -409,7 +409,7 @@ app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
     user.savedMapPfids = [...existingSaved];
 
     const exchangeToken = createExchangeToken(user);
-    res.type('html').send(renderOAuthCallbackSuccessHtml(exchangeToken));
+    res.type('html').send(renderOAuthCallbackSuccessHtml(exchangeToken, stateResult.origin));
   } catch (err) {
     console.error('Steam callback error:', err);
     res
