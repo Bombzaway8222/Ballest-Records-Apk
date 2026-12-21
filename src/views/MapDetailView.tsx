@@ -109,15 +109,6 @@ export function MapDetailView({
             </button>
           )}
           <a
-            href={`https://ballestrecords.com/map/${data.pfid}`}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="text-slate-400 hover:text-slate-200 inline-flex items-center gap-1 py-1.5"
-          >
-            <span>ballestrecords.com</span>
-            <ExternalLink className="w-3 h-3" />
-          </a>
-          <a
             href={data.steamWorkshopUrl}
             target="_blank"
             rel="noopener noreferrer"

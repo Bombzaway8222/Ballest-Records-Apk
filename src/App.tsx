@@ -343,12 +343,12 @@ export default function App() {
               <p>
                 Source:{' '}
                 <a
-                  href="https://ballestrecords.com/"
+                  href="https://steamcommunity.com/app/3339810/workshop/"
                   target="_blank"
                   rel="noopener noreferrer"
                   className="text-slate-400 hover:text-amber-300 transition-colors"
                 >
-                  ballestrecords.com ↗
+                  Steam (App ID 3339810) ↗
                 </a>
               </p>
             </div>

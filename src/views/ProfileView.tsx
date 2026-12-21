@@ -192,15 +192,6 @@ export function ProfileView({
             <span>Steam Profile</span>
             <ExternalLink className="w-3 h-3" />
           </a>
-          <a
-            href={`https://ballestrecords.com/player/${user.steamId}`}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium rounded-lg border border-slate-700 text-slate-200 hover:border-slate-500 transition-colors"
-          >
-            <span>ballestrecords.com</span>
-            <ExternalLink className="w-3 h-3" />
-          </a>
           <button
             type="button"
             onClick={onSignOut}

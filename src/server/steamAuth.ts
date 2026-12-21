@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type express from 'express';
-import { fetchPlayerDetail } from './ballestScraper.ts';
+import { fetchPlayerDetail } from './steamSnapshotStore.ts';
 
 const STATE_TTL_MS = 10 * 60 * 1000; // 10 minutes
 const EXCHANGE_TTL_MS = 5 * 60 * 1000; // 5 minutes
@@ -438,10 +438,10 @@ export async function fetchSteamUserProfile(steamId: string): Promise<SteamUserP
       }
     }
   } catch {
-    // Fall back to Ballest Records profile lookup
+    // Fall back to local Steam snapshot profile lookup
   }
 
-  // Fallback 2: Ballest Records player detail
+  // Fallback 2: Local Steam snapshot player detail
   try {
     const detail = await fetchPlayerDetail(steamId);
     return {

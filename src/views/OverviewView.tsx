@@ -43,7 +43,7 @@ export function OverviewView({
   if (error && !data) {
     return (
       <div className="border border-red-900/60 bg-red-950/20 rounded-lg p-6 text-sm text-red-200">
-        Unable to read live data from ballestrecords.com: {error}
+        Unable to load direct Steam data: {error}
       </div>
     );
   }
@@ -52,6 +52,7 @@ export function OverviewView({
 
   const daily = data.daily;
   const circuit = data.circuit;
+  const snapshotMissing = !data.asOf && !circuit && !daily;
 
   return (
     <div className="space-y-8">
@@ -59,25 +60,30 @@ export function OverviewView({
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
         <div>
           <h1 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-slate-100 text-balance">
-            Live Ballest of Them All Telemetry
+            Direct Steam Telemetry — Ballest of Them All
           </h1>
           <p className="text-sm text-slate-400 mt-1">
-            Extracted in real time from{' '}
+            Reading straight from{' '}
             <a
-              href="https://ballestrecords.com/"
+              href="https://steamcommunity.com/app/3339810/workshop/"
               target="_blank"
               rel="noopener noreferrer"
               className="text-slate-200 hover:text-amber-300 underline decoration-slate-700 underline-offset-4 inline-flex items-center gap-1"
             >
-              ballestrecords.com
+              Steam (App ID 3339810)
               <ExternalLink className="w-3 h-3" />
             </a>
-            {data.asOf && (
+            {data.asOf ? (
               <>
                 {' · '}
                 <span className="font-mono tabular-nums text-slate-400">
-                  Index updated {new Date(data.asOf).toLocaleString()}
+                  Snapshot updated {new Date(data.asOf).toLocaleString()}
                 </span>
+              </>
+            ) : (
+              <>
+                {' · '}
+                <span className="text-slate-400">Live public Workshop mode</span>
               </>
             )}
           </p>
@@ -92,13 +98,15 @@ export function OverviewView({
           className="bg-[#111827] border border-slate-800/80 hover:border-slate-700 hover:bg-[#131C2E] rounded-lg p-4 text-left transition-all group"
         >
           <div className="flex items-center justify-between gap-2 text-xs text-slate-400">
-            <span>Ranked Players</span>
+            <span>{data.asOf ? 'Ranked Players' : 'Players Online'}</span>
             <Users className="w-3.5 h-3.5 text-slate-500 group-hover:text-amber-400 transition-colors" />
           </div>
           <div className="mt-1.5 text-2xl font-display font-bold text-slate-100 font-mono tabular-nums">
             {formatCompactNumber(data.totals.players)}
           </div>
-          <div className="mt-1 text-xs text-slate-500">Steam global index</div>
+          <div className="mt-1 text-xs text-slate-500">
+            {data.asOf ? 'Steam global index' : 'Live on Steam right now'}
+          </div>
         </button>
 
         <button
@@ -113,7 +121,9 @@ export function OverviewView({
           <div className="mt-1.5 text-2xl font-display font-bold text-slate-100 font-mono tabular-nums">
             {formatCompactNumber(data.totals.maps)}
           </div>
-          <div className="mt-1 text-xs text-slate-500">Maps with recorded runs</div>
+          <div className="mt-1 text-xs text-slate-500">
+            {data.asOf ? 'Maps with recorded runs' : 'Live from Steam Workshop'}
+          </div>
         </button>
 
         <button
@@ -148,6 +158,19 @@ export function OverviewView({
           </div>
         </button>
       </div>
+
+      {snapshotMissing && (
+        <div className="bg-[#111827] border border-slate-800/80 rounded-lg px-4 py-3 text-xs text-slate-300 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <span>
+            Live Steam Workshop maps, collections, and online player count are active with zero API key. Leaderboard
+            times &amp; Circuit ranks appear once <span className="font-mono text-slate-100">collector/data/snapshot.json</span> is
+            generated.
+          </span>
+          <span className="font-mono text-[11px] text-amber-300 whitespace-nowrap">
+            Steam-only mode · App ID 3339810
+          </span>
+        </div>
+      )}
 
       {/* 2-Column Live Split: Daily Spotlight + Season 2 Circuit */}
       <div className="grid grid-cols-1 xl:grid-cols-2 gap-6 items-stretch">
@@ -352,10 +375,16 @@ export function OverviewView({
                       >
                         {m.creator}
                       </button>
+                      {m.entryCount > 0 && (
+                        <>
+                          {' · '}
+                          <span className="font-mono tabular-nums">{m.entryCount.toLocaleString()} runs</span>
+                        </>
+                      )}
                       {' · '}
-                      <span className="font-mono tabular-nums">{m.entryCount.toLocaleString()} runs</span>
-                      {' · '}
-                      <span className="font-mono tabular-nums">{m.sessions.toLocaleString()} plays</span>
+                      <span className="font-mono tabular-nums">
+                        {m.sessions.toLocaleString()} {m.entryCount > 0 ? 'plays' : 'subs'}
+                      </span>
                     </div>
                   </div>
 

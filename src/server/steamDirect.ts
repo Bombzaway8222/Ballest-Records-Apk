@@ -326,3 +326,229 @@ export async function resolveSteamVanityUrl(vanityName: string): Promise<string>
   }
   return data.response.steamid;
 }
+
+export interface SteamPublishedFileDetail {
+  publishedfileid?: string;
+  result?: number;
+  title?: string;
+  description?: string;
+  creator?: string;
+  preview_url?: string;
+  time_created?: number;
+  subscriptions?: number;
+  lifetime_subscriptions?: number;
+  favorited?: number;
+  views?: number;
+  tags?: Array<{ tag?: string }>;
+}
+
+export interface SteamPublicCollection {
+  collectionId: string;
+  title: string;
+  creatorId: string;
+  creatorName: string;
+  preview: string;
+  mapIds: string[];
+  maps: Array<{ pfid: string; title: string; preview: string }>;
+}
+
+function parseCreatorFromDescription(desc: string | undefined, fallback: string): string {
+  if (!desc) return fallback;
+  const m = desc.match(/Created by:\s*([^\r\n]+)/i);
+  return m?.[1]?.trim() || fallback;
+}
+
+/**
+ * Fetches live player count for App ID 3339810 directly from Steam (no API key required).
+ */
+export async function fetchSteamCurrentPlayers(): Promise<number> {
+  const cached = getCached<number>('steam:currentPlayers');
+  if (cached !== null) return cached;
+  const res = await fetch(
+    `${STEAM_API_BASE}/ISteamUserStats/GetNumberOfCurrentPlayers/v1/?appid=${BALLEST_APP_ID}`,
+    { signal: AbortSignal.timeout(10_000) }
+  );
+  if (!res.ok) return 0;
+  const data = (await res.json()) as { response?: { player_count?: number } };
+  return setCached('steam:currentPlayers', Number(data.response?.player_count || 0));
+}
+
+/**
+ * Fetches details for published Workshop item IDs via ISteamRemoteStorage/GetPublishedFileDetails/v1/
+ * (no API key required).
+ */
+export async function fetchPublishedFileDetails(
+  pfids: string[]
+): Promise<SteamPublishedFileDetail[]> {
+  const cleanIds = Array.from(new Set(pfids.filter((id) => /^\d{5,15}$/.test(id))));
+  const out: SteamPublishedFileDetail[] = [];
+  for (let i = 0; i < cleanIds.length; i += 50) {
+    const chunk = cleanIds.slice(i, i + 50);
+    const body = new URLSearchParams({ itemcount: String(chunk.length) });
+    chunk.forEach((id, idx) => body.set(`publishedfileids[${idx}]`, id));
+    const res = await fetch(`${STEAM_API_BASE}/ISteamRemoteStorage/GetPublishedFileDetails/v1/`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: body.toString(),
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!res.ok) continue;
+    const data = (await res.json()) as {
+      response?: { publishedfiledetails?: SteamPublishedFileDetail[] };
+    };
+    for (const item of data.response?.publishedfiledetails || []) {
+      if (item.publishedfileid && (!item.result || item.result === 1) && item.title) {
+        out.push(item);
+      }
+    }
+  }
+  return out;
+}
+
+async function scrapeWorkshopBrowseIds(
+  sort: 'trend' | 'mostrecent' | 'toprated',
+  page: number,
+  section: 'readytouseitems' | 'collections' = 'readytouseitems'
+): Promise<string[]> {
+  const params = new URLSearchParams({
+    appid: String(BALLEST_APP_ID),
+    browsesort: sort,
+    actualsort: sort,
+    section,
+    numperpage: '30',
+    p: String(page),
+  });
+  if (sort === 'trend') params.set('days', '7');
+  if (section === 'collections') params.set('days', '-1');
+  const res = await fetch(`https://steamcommunity.com/workshop/browse/?${params.toString()}`, {
+    headers: { 'User-Agent': 'Mozilla/5.0 (compatible; BallestReader/1.0)' },
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!res.ok) return [];
+  const html = await res.text();
+  const seen = new Set<string>();
+  const matches = html.matchAll(/sharedfiles\/filedetails\/\?id=(\d{5,15})/g);
+  for (const m of matches) {
+    seen.add(m[1]);
+  }
+  return Array.from(seen);
+}
+
+function detailToWorkshopMapItem(it: SteamPublishedFileDetail): WorkshopMapItem {
+  const pfid = String(it.publishedfileid || '');
+  const creatorId = String(it.creator || '');
+  const subs = Number(it.lifetime_subscriptions ?? it.subscriptions ?? 0);
+  const views = Number(it.views ?? 0);
+  return {
+    pfid,
+    title: it.title || pfid,
+    creator: parseCreatorFromDescription(it.description, creatorId || 'Steam Creator'),
+    cid: creatorId,
+    preview: it.preview_url || '',
+    created: Number(it.time_created || 0),
+    author: null,
+    entryCount: 0,
+    sessions: Math.max(subs, views),
+    top3: [],
+    gap13: null,
+    crowd: null,
+    authorBeaten: null,
+    weekPlays: subs,
+    votesUp: Number(it.favorited || 0),
+    votesDown: 0,
+  };
+}
+
+/**
+ * Zero-key direct Steam Workshop browser: discovers live Ballest maps from Steam Community
+ * and enriches them with GetPublishedFileDetails/v1/ (no API key, no ballestrecords.com).
+ */
+export async function fetchSteamPublicWorkshopMaps(bypass = false): Promise<WorkshopMapItem[]> {
+  const cached = getCached<WorkshopMapItem[]>('steam:publicWorkshop', bypass);
+  if (cached) return cached;
+
+  const pageResults = await Promise.allSettled([
+    scrapeWorkshopBrowseIds('trend', 1),
+    scrapeWorkshopBrowseIds('mostrecent', 1),
+    scrapeWorkshopBrowseIds('mostrecent', 2),
+    scrapeWorkshopBrowseIds('toprated', 1),
+  ]);
+
+  const idSet = new Set<string>();
+  for (const r of pageResults) {
+    if (r.status === 'fulfilled') {
+      for (const id of r.value) idSet.add(id);
+    }
+  }
+  if (idSet.size === 0) return [];
+
+  const details = await fetchPublishedFileDetails(Array.from(idSet));
+  const items = details
+    .filter((d) => {
+      const tags = (d.tags || []).map((t) => (t.tag || '').toLowerCase());
+      return tags.length === 0 || tags.includes('map');
+    })
+    .map(detailToWorkshopMapItem);
+
+  return setCached('steam:publicWorkshop', items);
+}
+
+export async function fetchSteamPublicMapDetail(pfid: string): Promise<SteamPublishedFileDetail | null> {
+  if (!/^\d{5,15}$/.test(pfid)) return null;
+  const details = await fetchPublishedFileDetails([pfid]);
+  return details[0] || null;
+}
+
+/**
+ * Zero-key direct Steam Workshop collections loader (powers Campaigns directly from Steam).
+ */
+export async function fetchSteamPublicCollections(
+  bypass = false
+): Promise<SteamPublicCollection[]> {
+  const cached = getCached<SteamPublicCollection[]>('steam:publicCollections', bypass);
+  if (cached) return cached;
+
+  const colIds = await scrapeWorkshopBrowseIds('toprated', 1, 'collections');
+  if (colIds.length === 0) return [];
+
+  const colDetails = await fetchPublishedFileDetails(colIds.slice(0, 12));
+  const childLists = await Promise.all(
+    colDetails.map(async (cd) => {
+      const id = String(cd.publishedfileid || '');
+      const ids = await fetchSteamCollection(id).catch(() => []);
+      return { cd, ids };
+    })
+  );
+
+  const allChildIds = Array.from(
+    new Set(childLists.flatMap((c) => c.ids.slice(0, 20)))
+  );
+  const childDetails = await fetchPublishedFileDetails(allChildIds);
+  const byId = new Map<string, SteamPublishedFileDetail>();
+  for (const d of childDetails) {
+    if (d.publishedfileid) byId.set(String(d.publishedfileid), d);
+  }
+
+  const out: SteamPublicCollection[] = childLists.map(({ cd, ids }) => {
+    const maps = ids.map((mid) => {
+      const md = byId.get(mid);
+      return {
+        pfid: mid,
+        title: md?.title || `Map #${mid}`,
+        preview: md?.preview_url || '',
+      };
+    });
+    return {
+      collectionId: String(cd.publishedfileid || ''),
+      title: cd.title || 'Workshop Collection',
+      creatorId: String(cd.creator || ''),
+      creatorName: parseCreatorFromDescription(cd.description, String(cd.creator || 'Steam Creator')),
+      preview: cd.preview_url || maps[0]?.preview || '',
+      mapIds: ids,
+      maps,
+    };
+  });
+
+  return setCached('steam:publicCollections', out);
+}
+

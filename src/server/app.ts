@@ -23,7 +23,8 @@ import {
   fetchPlayerDetail,
   fetchPlayersIndex,
   fetchPrefabs,
-} from './ballestScraper.ts';
+  getSnapshotStatus,
+} from './steamSnapshotStore.ts';
 import {
   buildSteamOpenIdUrl,
   consumeExchangeToken,
@@ -146,7 +147,8 @@ app.get('/api/map/:pfid', async (req, res) => {
     const detail = await fetchMapDetail(req.params.pfid, parseRefresh(req));
     res.json(detail);
   } catch (err) {
-    res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to fetch map' });
+    const msg = err instanceof Error ? err.message : 'Failed to fetch map';
+    res.status(msg.includes('Invalid') ? 400 : 404).json({ error: msg });
   }
 });
 
@@ -323,25 +325,9 @@ app.get('/api/search', async (req, res) => {
   }
 });
 
-// Direct Steam Web API Routes (recreated from will-ness-ai/ballest)
+// Direct Steam Web API & Snapshot Status Routes (recreated from will-ness-ai/ballest)
 app.get('/api/steam/status', (_req, res) => {
-  const snapshotPath = path.resolve(PROJECT_ROOT, 'collector', 'data', 'snapshot.json');
-  const snapshotPresent = fs.existsSync(snapshotPath);
-  let snapshotFetchedAt: string | null = null;
-  if (snapshotPresent) {
-    try {
-      const parsed = JSON.parse(fs.readFileSync(snapshotPath, 'utf8')) as { fetchedAt?: string };
-      snapshotFetchedAt = typeof parsed.fetchedAt === 'string' ? parsed.fetchedAt : null;
-    } catch {
-      snapshotFetchedAt = null;
-    }
-  }
-  res.json({
-    appId: BALLEST_APP_ID,
-    steamApiKeyConfigured: hasSteamApiKey(),
-    collectorSnapshotPresent: snapshotPresent,
-    snapshotFetchedAt,
-  });
+  res.json(getSnapshotStatus());
 });
 
 app.get('/api/steam/workshop', async (req, res) => {

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Boxes, ExternalLink, Heart, Search, X } from 'lucide-react';
+import { Boxes, Heart, Search, X } from 'lucide-react';
 import { fetchBallestJson } from '../lib/ballestClient';
 import type { PrefabItem } from '../types/ballest';
 import { formatRelativeTimestamp } from '../utils/format';
@@ -103,39 +103,9 @@ export function PrefabsView({ refreshSignal, onSelectPlayer }: PrefabsViewProps)
           </h1>
           <p className="text-sm text-slate-400 mt-1">
             {items.length > 0
-              ? `${items.length.toLocaleString()} shared building blocks & kits from the Ballest Records library`
-              : 'Shared building blocks, signs, and track kits for map builders'}
+              ? `${items.length.toLocaleString()} shared building blocks & kits`
+              : 'Shared building blocks, signs, and track kits (not exposed by Steam Web API)'}
           </p>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          <a
-            href="https://ballestrecords.com/prefabs/make"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20 font-medium transition-colors"
-          >
-            <span>Make Your Own</span>
-            <ExternalLink className="w-3 h-3" />
-          </a>
-          <a
-            href="https://ballestrecords.com/prefabs/new"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-700 bg-[#111827] text-slate-200 hover:border-slate-500 font-medium transition-colors"
-          >
-            <span>Upload</span>
-            <ExternalLink className="w-3 h-3" />
-          </a>
-          <a
-            href="https://ballestrecords.com/prefabs/guide"
-            target="_blank"
-            rel="noopener noreferrer"
-            className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-800 bg-[#111827] text-slate-400 hover:text-slate-200 hover:border-slate-600 font-medium transition-colors"
-          >
-            <span>How-To Guide</span>
-            <ExternalLink className="w-3 h-3" />
-          </a>
         </div>
       </div>
 
@@ -239,14 +209,9 @@ export function PrefabsView({ refreshSignal, onSelectPlayer }: PrefabsViewProps)
             >
               <div className="space-y-2 min-w-0">
                 <div className="flex items-start justify-between gap-3">
-                  <a
-                    href={`https://ballestrecords.com/prefab/${encodeURIComponent(item.slug)}`}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="font-display text-base font-bold text-slate-100 hover:text-amber-300 transition-colors leading-snug line-clamp-2"
-                  >
+                  <span className="font-display text-base font-bold text-slate-100 leading-snug line-clamp-2">
                     {item.name}
-                  </a>
+                  </span>
                   <span
                     className="inline-flex items-center gap-1 text-xs font-mono tabular-nums text-amber-400 shrink-0"
                     title={`${item.favorites} favorites`}
@@ -299,15 +264,6 @@ export function PrefabsView({ refreshSignal, onSelectPlayer }: PrefabsViewProps)
 
               <div className="pt-2.5 border-t border-slate-800/80 flex items-center justify-between gap-2 text-[11px] text-slate-500">
                 <span>Updated {formatRelativeTimestamp(item.updatedAt || item.createdAt)}</span>
-                <a
-                  href={`https://ballestrecords.com/prefab/${encodeURIComponent(item.slug)}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex items-center gap-1 text-amber-400 hover:text-amber-300 font-medium"
-                >
-                  <span>Open &amp; Download</span>
-                  <ExternalLink className="w-3 h-3" />
-                </a>
               </div>
             </article>
           ))}
