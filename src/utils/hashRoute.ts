@@ -20,7 +20,7 @@ const SIMPLE_SECTIONS = new Set<NavSection>([
   'players',
   'compare',
   'campaigns',
-  'prefabs',
+  'stats',
   'profile',
 ]);
 

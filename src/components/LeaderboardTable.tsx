@@ -1,3 +1,4 @@
+import { useEffect, useState } from 'react';
 import type { CircuitPodiumCounts, LeaderboardRow } from '../types/ballest';
 import { formatBallSkin, formatDelta, formatPoints, formatTimeScore } from '../utils/format';
 import { MarbleAvatar } from './MarbleAvatar';
@@ -49,6 +50,12 @@ export function LeaderboardTable({
   highlightSteamId = null,
   emptyMessage = 'No leaderboard entries recorded yet.',
 }: LeaderboardTableProps) {
+  const [visibleCount, setVisibleCount] = useState(100);
+  const firstKey = rows[0] ? `${rows[0].rank}-${rows[0].steamId}-${rows.length}` : 'empty';
+  useEffect(() => {
+    setVisibleCount(100);
+  }, [firstKey]);
+
   if (rows.length === 0) {
     return (
       <div className="border border-slate-800/80 rounded-lg bg-[#111827] p-8 text-center text-sm text-slate-400">
@@ -62,6 +69,8 @@ export function LeaderboardTable({
   const selfRow = highlightSteamId
     ? rows.find((r) => r.steamId === highlightSteamId) ?? null
     : null;
+  const visibleRows = rows.slice(0, visibleCount);
+  const remaining = Math.max(0, rows.length - visibleRows.length);
 
   return (
     <div className="border border-slate-800/80 rounded-lg bg-[#111827] overflow-hidden">
@@ -77,7 +86,7 @@ export function LeaderboardTable({
       )}
       {/* Mobile Stacked List (no horizontal scrolling) */}
       <div className="md:hidden divide-y divide-slate-800/60">
-        {rows.map((row) => {
+        {visibleRows.map((row) => {
           const rankColor =
             row.rank === 1
               ? 'text-amber-400 font-bold'
@@ -168,7 +177,7 @@ export function LeaderboardTable({
             </tr>
           </thead>
           <tbody className="divide-y divide-slate-800/60">
-            {rows.map((row) => {
+            {visibleRows.map((row) => {
               const rankColor =
                 row.rank === 1
                   ? 'text-amber-400 font-bold'
@@ -236,6 +245,17 @@ export function LeaderboardTable({
           </tbody>
         </table>
       </div>
+      {remaining > 0 && (
+        <div className="border-t border-slate-800/80 px-4 py-3 flex items-center justify-center bg-[#0F1623]">
+          <button
+            type="button"
+            onClick={() => setVisibleCount((prev) => prev + 100)}
+            className="px-4 py-1.5 text-xs font-medium text-slate-200 bg-slate-800/70 hover:bg-slate-700/80 rounded-md transition-colors"
+          >
+            Show more ({remaining.toLocaleString()} remaining)
+          </button>
+        </div>
+      )}
     </div>
   );
 }

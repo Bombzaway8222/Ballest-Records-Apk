@@ -26,6 +26,7 @@ const AUTH_ERROR_MESSAGES: Record<string, string> = {
   steam_http_error: 'Could not reach Steam to verify your sign-in. Please try again in a moment.',
   steam_rejected: 'Steam rejected this sign-in verification. Please try signing in again.',
   verification_failed: 'Steam could not verify your sign-in response. Please try again.',
+  popup_blocked: 'Your browser blocked the Steam sign-in window. Please allow popups and try again.',
   server_error: 'Steam sign-in ran into a server error. Please try again.',
   auth_failed: 'Steam sign-in failed. Please try again.',
 };
@@ -140,11 +141,97 @@ export function useSteamAuth() {
 
   // Active Bearer token stays strictly in JS memory (never written to cookies or localStorage).
   const authTokenRef = useRef<string | null>(null);
+  const popupRef = useRef<Window | null>(null);
+  const popupTimerRef = useRef<number | null>(null);
 
   const persistUser = useCallback((next: SteamAuthUser | null) => {
     setUser(next);
     writeStoredProfile(next);
   }, []);
+
+  const clearPopupTimer = useCallback(() => {
+    if (popupTimerRef.current !== null) {
+      window.clearInterval(popupTimerRef.current);
+      popupTimerRef.current = null;
+    }
+  }, []);
+
+  const exchangeSteamToken = useCallback(
+    async (exchangeToken: string): Promise<boolean> => {
+      const dedupeKey = `exchange:${exchangeToken}`;
+      if (completedAuthKeys.has(dedupeKey)) return false;
+
+      consumeOAuthState();
+      const result = await runOnceByKey(dedupeKey, async () => {
+        const res = await fetch('/api/auth/exchange', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest',
+          },
+          body: JSON.stringify({ token: exchangeToken }),
+        });
+        const data = (await res.json().catch(() => null)) as {
+          authenticated?: boolean;
+          user?: SteamAuthUser;
+          token?: string;
+          error?: string;
+        } | null;
+        if (res.ok && data?.authenticated && data.user && data.token) {
+          return { user: data.user, token: data.token };
+        }
+        return { error: data?.error || AUTH_ERROR_MESSAGES.verification_failed };
+      });
+
+      if (result.user && result.token) {
+        authTokenRef.current = result.token;
+        const existing = readStoredProfile();
+        const mergedSaved = Array.from(
+          new Set([
+            ...(result.user.savedMapPfids || []),
+            ...(existing?.steamId === result.user.steamId ? existing.savedMapPfids : []),
+          ]),
+        ).slice(0, 100);
+        persistUser({ ...result.user, savedMapPfids: mergedSaved });
+        setAuthError(null);
+        return true;
+      }
+      if (result.error) {
+        setAuthError(result.error);
+      }
+      return false;
+    },
+    [persistUser],
+  );
+
+  // Listen for same-origin postMessage from Steam sign-in popup (used inside preview iframe).
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onMessage = (event: MessageEvent) => {
+      if (event.origin !== window.location.origin) return;
+      if (popupRef.current && event.source && event.source !== popupRef.current) return;
+      const payload = event.data as { type?: string; token?: string; error?: string } | null;
+      if (!payload || typeof payload.type !== 'string') return;
+
+      if (payload.type === 'STEAM_AUTH_SUCCESS' && typeof payload.token === 'string' && payload.token) {
+        clearPopupTimer();
+        popupRef.current = null;
+        setConnecting(false);
+        void exchangeSteamToken(payload.token);
+      } else if (payload.type === 'STEAM_AUTH_ERROR') {
+        clearPopupTimer();
+        popupRef.current = null;
+        setConnecting(false);
+        const code = typeof payload.error === 'string' ? payload.error : 'auth_failed';
+        setAuthError(AUTH_ERROR_MESSAGES[code] || AUTH_ERROR_MESSAGES.auth_failed);
+      }
+    };
+    window.addEventListener('message', onMessage);
+    return () => {
+      window.removeEventListener('message', onMessage);
+      clearPopupTimer();
+    };
+  }, [clearPopupTimer, exchangeSteamToken]);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -159,55 +246,14 @@ export function useSteamAuth() {
         // 1. Server callback / Android intent:// redirected back with short-lived cookieless exchange token
         if (params.has('steam_token') || params.has('auth_exchange')) {
           const exchangeToken = params.get('steam_token') || params.get('auth_exchange') || '';
-          const dedupeKey = `exchange:${exchangeToken}`;
 
           if (!exchangeToken) {
             cleanAddressBar('/');
             if (!cancelled) setAuthError(AUTH_ERROR_MESSAGES.missing_params);
             return;
           }
-          if (completedAuthKeys.has(dedupeKey)) {
-            return;
-          }
-
-          consumeOAuthState();
           try {
-            const result = await runOnceByKey(dedupeKey, async () => {
-              const res = await fetch('/api/auth/exchange', {
-                method: 'POST',
-                headers: {
-                  'Content-Type': 'application/json',
-                  'X-Requested-With': 'XMLHttpRequest',
-                },
-                body: JSON.stringify({ token: exchangeToken }),
-              });
-              const data = (await res.json().catch(() => null)) as {
-                authenticated?: boolean;
-                user?: SteamAuthUser;
-                token?: string;
-                error?: string;
-              } | null;
-              if (res.ok && data?.authenticated && data.user && data.token) {
-                return { user: data.user, token: data.token };
-              }
-              return { error: data?.error || AUTH_ERROR_MESSAGES.verification_failed };
-            });
-
-            if (cancelled) return;
-            if (result.user && result.token) {
-              authTokenRef.current = result.token;
-              const existing = readStoredProfile();
-              const mergedSaved = Array.from(
-                new Set([
-                  ...(result.user.savedMapPfids || []),
-                  ...(existing?.steamId === result.user.steamId ? existing.savedMapPfids : []),
-                ]),
-              ).slice(0, 100);
-              persistUser({ ...result.user, savedMapPfids: mergedSaved });
-              setAuthError(null);
-            } else if (result.error) {
-              setAuthError(result.error);
-            }
+            await exchangeSteamToken(exchangeToken);
           } finally {
             // Only clear URL parameters after the exchange request finishes.
             cleanAddressBar('/');
@@ -363,11 +409,32 @@ export function useSteamAuth() {
     return () => {
       cancelled = true;
     };
-  }, [persistUser]);
+  }, [exchangeSteamToken, persistUser]);
 
   const signInWithSteam = useCallback(async () => {
     setAuthError(null);
     setConnecting(true);
+
+    let inIframe = false;
+    try {
+      inIframe = window.self !== window.top;
+    } catch {
+      inIframe = true;
+    }
+
+    // Open a blank popup synchronously inside the click gesture when running inside an iframe
+    // (Steam sends X-Frame-Options: DENY, so top-level iframe navigation is blocked).
+    let popup: Window | null = null;
+    if (inIframe) {
+      popup = window.open('about:blank', 'steam_openid_popup', 'width=640,height=740');
+      if (!popup) {
+        setConnecting(false);
+        setAuthError(AUTH_ERROR_MESSAGES.popup_blocked);
+        return;
+      }
+      popupRef.current = popup;
+    }
+
     try {
       const originParam = encodeURIComponent(window.location.origin);
       const res = await fetch(`/api/auth/url?origin=${originParam}`);
@@ -383,13 +450,31 @@ export function useSteamAuth() {
         saveOAuthState(state);
       }
 
-      // Full-page same-window redirect — zero popups, zero cookies required.
+      if (popup && !popup.closed) {
+        popup.location.replace(url);
+        clearPopupTimer();
+        popupTimerRef.current = window.setInterval(() => {
+          if (!popupRef.current || popupRef.current.closed) {
+            clearPopupTimer();
+            popupRef.current = null;
+            setConnecting(false);
+          }
+        }, 500);
+        return;
+      }
+
+      // Standalone browser / mobile tab / installed PWA: same-window navigation.
       window.location.href = url;
     } catch (err) {
+      if (popup && !popup.closed) {
+        popup.close();
+      }
+      popupRef.current = null;
+      clearPopupTimer();
       setConnecting(false);
       setAuthError(err instanceof Error ? err.message : 'Steam sign-in failed.');
     }
-  }, []);
+  }, [clearPopupTimer]);
 
   const signOut = useCallback(async () => {
     const token = authTokenRef.current;

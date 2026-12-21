@@ -26,11 +26,15 @@ async def main() -> None:
 
     @client.event
     async def on_ready() -> None:
+        token = getattr(client, "refresh_token", None) or getattr(
+            getattr(client, "http", None), "refresh_token", None
+        )
         print("\nLogin succeeded! Set this as STEAM_REFRESH_TOKEN in your environment:\n")
-        print(client.refresh_token or "(No refresh token returned)")
+        print(token or "(No refresh token returned)")
         await client.close()
 
-    await client.start(username=username, password=password)
+    async with client:
+        await client.login(username=username, password=password)
 
 
 if __name__ == "__main__":

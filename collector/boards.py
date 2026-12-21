@@ -70,9 +70,9 @@ EVENT_BOARDS = {
 }
 
 
-def fmt_time(score_ms: int) -> str:
-    """Format milliseconds as m:ss.mmm (or ss.mmm under a minute)."""
-    total_ms = max(0, int(score_ms))
+def fmt_time(score: int) -> str:
+    """Format Ballest leaderboard score (1/100,000th sec) as m:ss.mmm (or ss.mmm)."""
+    total_ms = max(0, round(int(score) / 100))
     minutes, rem = divmod(total_ms, 60_000)
     seconds, ms = divmod(rem, 1_000)
     if minutes:

@@ -1,7 +1,7 @@
 import { useEffect } from 'react';
 import {
   Award,
-  Boxes,
+  BarChart3,
   Calendar,
   ChevronLeft,
   Compass,
@@ -22,7 +22,7 @@ export type NavSection =
   | 'players'
   | 'compare'
   | 'campaigns'
-  | 'prefabs'
+  | 'stats'
   | 'profile';
 
 interface SidebarProps {
@@ -49,7 +49,7 @@ const NAV_ITEMS: Array<{
   { id: 'players', label: 'Players', icon: Users },
   { id: 'compare', label: 'Head-to-Head', icon: Swords },
   { id: 'campaigns', label: 'Campaigns', icon: Layers },
-  { id: 'prefabs', label: 'Prefabs', icon: Boxes },
+  { id: 'stats', label: 'Stats', icon: BarChart3 },
   { id: 'profile', label: 'Profile', icon: User },
 ];
 

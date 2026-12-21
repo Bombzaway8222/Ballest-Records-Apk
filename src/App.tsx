@@ -16,8 +16,8 @@ import { MapsView } from './views/MapsView';
 import { OverviewView } from './views/OverviewView';
 import { PlayerDetailView } from './views/PlayerDetailView';
 import { PlayersView } from './views/PlayersView';
-import { PrefabsView } from './views/PrefabsView';
 import { ProfileView } from './views/ProfileView';
+import { StatsView } from './views/StatsView';
 
 export default function App() {
   const initialHashRef = useRef<ReturnType<typeof parseHashState> | null>(null);
@@ -171,8 +171,8 @@ export default function App() {
         return 'Head-to-Head';
       case 'campaigns':
         return campaignSlug ? `Campaigns · ${campaignSlug}` : 'Campaigns';
-      case 'prefabs':
-        return 'Prefabs';
+      case 'stats':
+        return 'Player Stats';
       case 'profile':
         return 'Profile';
     }
@@ -299,10 +299,22 @@ export default function App() {
               onSelectPlayer={handleSelectPlayer}
               onSelectMap={handleSelectMap}
             />
-          ) : route.section === 'prefabs' ? (
-            <PrefabsView
+          ) : route.section === 'stats' ? (
+            <StatsView
               refreshSignal={refreshSignal}
+              highlightSteamId={user?.steamId ?? null}
+              currentUser={user}
+              connecting={connecting}
+              onSignInWithSteam={signInWithSteam}
               onSelectPlayer={handleSelectPlayer}
+              onSelectMap={handleSelectMap}
+              onSelectCircuit={(boardId) => {
+                setCircuitBoardId(boardId);
+                setRoute({ kind: 'section', section: 'circuit' });
+              }}
+              onSelectCampaign={handleSelectCampaign}
+              onCompare={(id) => handleComparePlayers(id, null)}
+              onBrowseMaps={() => handleSelectSection('maps')}
             />
           ) : route.section === 'profile' ? (
             <ProfileView

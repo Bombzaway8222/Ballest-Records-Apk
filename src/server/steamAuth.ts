@@ -61,13 +61,17 @@ function getSigningSecret(): string {
 export function getAppUrl(): string {
   const vercelHost = process.env['VERCEL_PROJECT_PRODUCTION_URL'] || process.env['VERCEL_URL'];
   const raw =
-    process.env['APP_URL'] ||
+    process.env['APP_URL']?.trim() ||
     (vercelHost ? `https://${vercelHost}` : 'http://localhost:3000');
-  return raw.replace(/\/+$/, '');
+  try {
+    return new URL(raw).origin;
+  } catch {
+    return 'http://localhost:3000';
+  }
 }
 
 export function getExpectedOrigin(): string {
-  return new URL(getAppUrl()).origin;
+  return getAppUrl();
 }
 
 function getHeaderFirstValue(value: string | string[] | undefined): string {
@@ -217,6 +221,7 @@ export function createSteamAuthState(origin: string): string {
 export function consumeSteamAuthState(
   incomingState: string | undefined,
   currentOrigin: string,
+  extraAllowedOrigins: string[] = [],
 ): { valid: boolean; origin: string | null; stateId: string | null } {
   if (!incomingState) {
     return { valid: false, origin: null, stateId: null };
@@ -233,7 +238,12 @@ export function consumeSteamAuthState(
     return { valid: false, origin: null, stateId: null };
   }
 
-  if (parsed.origin !== currentOrigin) {
+  const allowed = new Set([currentOrigin, getExpectedOrigin(), ...extraAllowedOrigins]);
+  if (!allowed.has(parsed.origin)) {
+    console.warn('Steam OpenID state origin mismatch', {
+      stateOrigin: parsed.origin,
+      allowed: Array.from(allowed),
+    });
     return { valid: false, origin: null, stateId: null };
   }
 
@@ -562,15 +572,13 @@ export function renderOAuthCallbackSuccessHtml(
   appOrigin: string,
 ): string {
   const safeOrigin = new URL(appOrigin).origin;
-  const host = new URL(safeOrigin).host;
   const encodedToken = encodeURIComponent(exchangeToken);
   const webRedirectUrl = `/?steam_token=${encodedToken}`;
-  const fullWebUrl = `${safeOrigin}${webRedirectUrl}`;
-  const intentUrl = `intent://${host}/?steam_token=${encodedToken}#Intent;scheme=https;package=${ANDROID_APP_PACKAGE};S.browser_fallback_url=${encodeURIComponent(fullWebUrl)};end`;
 
   const safeWebHref = escapeHtml(webRedirectUrl);
-  const safeIntentHref = escapeHtml(intentUrl);
   const safeWebJs = JSON.stringify(webRedirectUrl).replace(/</g, '\\u003c');
+  const safeTokenJs = JSON.stringify(exchangeToken).replace(/</g, '\\u003c');
+  const safeOriginJs = JSON.stringify(safeOrigin).replace(/</g, '\\u003c');
 
   return `<!doctype html>
 <html lang="en">
@@ -581,46 +589,37 @@ export function renderOAuthCallbackSuccessHtml(
     <style>
       *{box-sizing:border-box}
       body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0b0f17;color:#f1f5f9;font-family:system-ui,-apple-system,sans-serif;padding:24px}
-      .overlay{position:fixed;inset:0;display:flex;align-items:center;justify-content:center;background:radial-gradient(circle at top,#1e293b 0%,#0b0f17 65%);padding:24px}
-      .card{max-width:420px;width:100%;background:#111827;border:1px solid #334155;border-radius:20px;padding:32px 24px;text-align:center;box-shadow:0 24px 60px rgba(0,0,0,0.55)}
-      .badge{width:56px;height:56px;margin:0 auto 16px;border-radius:999px;background:rgba(16,185,129,0.16);border:1px solid rgba(16,185,129,0.4);display:flex;align-items:center;justify-content:center;color:#34d399;font-size:28px;font-weight:700}
-      h1{margin:0 0 8px;font-size:24px;letter-spacing:-0.01em}
-      p{margin:0 0 26px;font-size:15px;color:#94a3b8;line-height:1.5}
-      .actions{display:flex;flex-direction:column;gap:14px;align-items:center}
-      .btn-primary{display:block;width:100%;padding:18px 22px;border-radius:14px;background:#f59e0b;color:#0b0f17;font-weight:800;text-decoration:none;font-size:17px;letter-spacing:0.01em;box-shadow:0 8px 24px rgba(245,158,11,0.3)}
-      .btn-primary:active{transform:scale(0.98)}
-      .btn-secondary{display:inline-block;padding:10px 18px;border-radius:10px;color:#cbd5e1;font-weight:500;text-decoration:underline;text-underline-offset:3px;font-size:14px}
+      .card{max-width:400px;width:100%;background:#111827;border:1px solid #334155;border-radius:16px;padding:28px 24px;text-align:center}
+      .badge{width:48px;height:48px;margin:0 auto 14px;border-radius:999px;background:rgba(16,185,129,0.16);border:1px solid rgba(16,185,129,0.4);display:flex;align-items:center;justify-content:center;color:#34d399;font-size:24px;font-weight:700}
+      h1{margin:0 0 8px;font-size:20px}
+      p{margin:0 0 22px;font-size:14px;color:#94a3b8;line-height:1.5}
+      .btn{display:inline-block;padding:11px 20px;border-radius:10px;background:#f59e0b;color:#0b0f17;font-weight:700;text-decoration:none;font-size:14px}
     </style>
   </head>
   <body>
-    <main class="overlay">
-      <div class="card">
-        <div class="badge" aria-hidden="true">&#10003;</div>
-        <h1>Signed in with Steam</h1>
-        <p id="status-text">Returning you to Ballest Records…</p>
-        <div class="actions">
-          <a id="open-app-btn" class="btn-primary" href="${safeIntentHref}" style="display:none">Tap to Return to App</a>
-          <a id="continue-web-btn" class="btn-secondary" href="${safeWebHref}">Continue in Browser</a>
-        </div>
-      </div>
+    <main class="card">
+      <div class="badge" aria-hidden="true">&#10003;</div>
+      <h1>Signed in with Steam</h1>
+      <p id="status-text">Returning you to Ballest Records…</p>
+      <a id="continue-btn" class="btn" href="${safeWebHref}">Continue to App</a>
     </main>
     <script>
       (function () {
         var webUrl = ${safeWebJs};
-        var ua = navigator.userAgent || '';
-        var isAndroid = /Android/i.test(ua);
-        var isStandalone = Boolean(window.matchMedia && window.matchMedia('(display-mode: standalone)').matches);
-        var isWebView = /; wv\\)/i.test(ua) || Boolean(window.navigator.standalone);
-        var isAndroidMobileChrome = isAndroid && !isStandalone && !isWebView;
-
-        if (isAndroidMobileChrome) {
-          var appBtn = document.getElementById('open-app-btn');
-          var statusEl = document.getElementById('status-text');
-          if (appBtn) appBtn.style.display = 'block';
-          if (statusEl) statusEl.textContent = 'Your Steam login is verified. Tap below to open the Ballest Records app.';
-        } else {
-          window.location.replace(webUrl);
-        }
+        var token = ${safeTokenJs};
+        var targetOrigin = ${safeOriginJs};
+        try {
+          if (window.opener && !window.opener.closed) {
+            window.opener.postMessage({ type: 'STEAM_AUTH_SUCCESS', token: token }, targetOrigin);
+            window.close();
+            setTimeout(function () {
+              var el = document.getElementById('status-text');
+              if (el) el.textContent = 'Signed in! You can close this window and return to Ballest Records.';
+            }, 300);
+            return;
+          }
+        } catch (e) {}
+        window.location.replace(webUrl);
       })();
     </script>
   </body>
@@ -630,9 +629,19 @@ export function renderOAuthCallbackSuccessHtml(
 export function renderOAuthCallbackErrorHtml(
   errorMessage: string,
   errorCode = 'auth_failed',
+  appOrigin?: string,
 ): string {
   const safeMsg = escapeHtml(errorMessage || 'Steam sign-in failed. Please try again.');
   const returnHref = `/?auth_error=${encodeURIComponent(errorCode)}`;
+  const targetOrigin = (() => {
+    try {
+      return appOrigin ? new URL(appOrigin).origin : getExpectedOrigin();
+    } catch {
+      return getExpectedOrigin();
+    }
+  })();
+  const safeCodeJs = JSON.stringify(errorCode).replace(/</g, '\\u003c');
+  const safeOriginJs = JSON.stringify(targetOrigin).replace(/</g, '\\u003c');
 
   return `<!doctype html>
 <html lang="en">
@@ -642,7 +651,7 @@ export function renderOAuthCallbackErrorHtml(
     <title>Steam Sign-In Issue — Ballest Records</title>
     <style>
       body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#0b0f17;color:#f1f5f9;font-family:system-ui,-apple-system,sans-serif;padding:24px;box-sizing:border-box}
-      .card{max-width:420px;width:100%;background:#111827;border:1px solid #7f1d1d;border-radius:16px;padding:24px;text-align:center}
+      .card{max-width:400px;width:100%;background:#111827;border:1px solid #7f1d1d;border-radius:16px;padding:24px;text-align:center}
       h1{margin:0 0 10px;font-size:20px;color:#fecaca}
       p{margin:0 0 22px;font-size:14px;color:#cbd5e1;line-height:1.5}
       a{display:inline-block;padding:11px 20px;border-radius:10px;background:#f59e0b;color:#0b0f17;font-weight:600;text-decoration:none;font-size:14px}
@@ -654,6 +663,16 @@ export function renderOAuthCallbackErrorHtml(
       <p>${safeMsg}</p>
       <a href="${escapeHtml(returnHref)}">Return to App</a>
     </main>
+    <script>
+      (function () {
+        try {
+          if (window.opener && !window.opener.closed) {
+            window.opener.postMessage({ type: 'STEAM_AUTH_ERROR', error: ${safeCodeJs} }, ${safeOriginJs});
+            setTimeout(function () { window.close(); }, 1500);
+          }
+        } catch (e) {}
+      })();
+    </script>
   </body>
 </html>`;
 }

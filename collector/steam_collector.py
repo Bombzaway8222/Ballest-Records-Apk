@@ -3,6 +3,13 @@
 Recreated from will-ness-ai/ballest (tools/steampy_collect.py & tools/steampy_common.py),
 writing a clean JSON snapshot at collector/data/snapshot.json with zero database required.
 
+Rate-limit policy (keeps Steam requests tiny — a few thousand/day instead of hundreds of thousands):
+  - New Workshop tracks: checked immediately every run (stops as soon as it reaches already-known maps,
+    usually 1-2 Steam Web API requests total).
+  - Existing Workshop boards, Circuit boards, Events, and player profiles: refreshed at most once
+    every 2 hours (FULL_SYNC_INTERVAL_SECONDS), with polite request spacing and a per-run cap on
+    moved Workshop boards.
+
 Required environment variables:
   STEAM_REFRESH_TOKEN  — minted once via collector/mint_token.py (Steam CM login)
   STEAM_API_KEY        — Steam Web API key (Workshop catalogue & player names/avatars)
@@ -12,8 +19,9 @@ Optional environment variables (for Daily challenge schedule lookup):
   BALLEST_DAILY_URL    — game developers' Daily API URL prefix (date appended)
 
 Usage:
-  python collector/steam_collector.py          # incremental Workshop + full Circuit/Events
-  python collector/steam_collector.py --full   # force reading every Workshop Map board
+  python collector/steam_collector.py              # smart mode: new tracks always, full sync every 2h
+  python collector/steam_collector.py --new-only   # lightweight check for brand-new tracks only
+  python collector/steam_collector.py --full       # force reading every Workshop Map board
   python collector/steam_collector.py --circuit-only
 """
 
@@ -51,9 +59,26 @@ STEAM_API = "https://api.steampowered.com"
 REQUEST_TIMEOUT = 60
 WORKSHOP_GIVE_UP = 10
 
+# Rate-limiting defaults: stay well under Steam limits while keeping new tracks fresh
+# and all other boards no more than 2 hours behind.
+FULL_SYNC_INTERVAL_SECONDS = 2 * 60 * 60
+WORKSHOP_REQUEST_DELAY_SECONDS = 0.15
+CIRCUIT_REQUEST_DELAY_SECONDS = 0.25
+PLAYER_LOOKUP_DELAY_SECONDS = 0.5
+MAX_MOVED_WORKSHOP_PER_RUN = 400
+
 
 def _load_env(name: str) -> str:
     return os.environ.get(name, "").strip()
+
+
+def _parse_iso(ts: str | None) -> float:
+    if not ts:
+        return 0.0
+    try:
+        return datetime.fromisoformat(ts.replace("Z", "+00:00")).timestamp()
+    except (ValueError, TypeError):
+        return 0.0
 
 
 def _query_files_page(api_key: str, cursor: str) -> dict:
@@ -61,7 +86,7 @@ def _query_files_page(api_key: str, cursor: str) -> dict:
         {
             "key": api_key,
             "appid": b.APP_ID,
-            "query_type": 1,
+            "query_type": 1,  # RankedByPublicationDate (newest first)
             "numperpage": 100,
             "cursor": cursor,
             "return_metadata": 1,
@@ -74,62 +99,90 @@ def _query_files_page(api_key: str, cursor: str) -> dict:
         return json.load(resp)["response"]
 
 
-def fetch_workshop_catalogue(api_key: str) -> list[dict]:
+def _parse_map_item(it: dict) -> dict | None:
+    pfid = it.get("publishedfileid")
+    if not pfid:
+        return None
+    try:
+        meta = json.loads(it.get("metadata") or "{}")["ballest"]
+        board = meta["leaderboard_name_current"]
+        medals = [float(t) for t in meta["medal_times_by_index"]]
+    except (KeyError, TypeError, ValueError, json.JSONDecodeError):
+        return None
+    votes = it.get("vote_data") or {}
+    return {
+        "pfid": str(pfid),
+        "title": it.get("title") or meta.get("level_display_name") or str(pfid),
+        "creator": meta.get("creator_name", ""),
+        "cid": str(it.get("creator") or ""),
+        "preview": it.get("preview_url") or "",
+        "created": int(it.get("time_created") or 0),
+        "medals": medals,
+        "board": board,
+        "sessions": int(it.get("lifetime_playtime_sessions") or 0),
+        "subs": int(it.get("lifetime_subscriptions") or 0),
+        "weekPlays": int((it.get("playtime_stats") or {}).get("num_sessions") or 0),
+        "votesUp": int(votes.get("votes_up") or 0),
+        "votesDown": int(votes.get("votes_down") or 0),
+        "voteScore": float(votes.get("score") or 0),
+    }
+
+
+def fetch_workshop_catalogue(
+    api_key: str,
+    *,
+    known_ids: set[str] | None = None,
+    stop_when_known: bool = False,
+) -> tuple[list[dict], int]:
+    """Fetch Workshop maps newest-first.
+
+    When stop_when_known=True, stops as soon as a full page contains only already-known
+    pfids (typically 1-2 requests total to detect newly uploaded tracks).
+    """
     maps: list[dict] = []
     seen: set[str] = set()
     cursor = "*"
     total = None
+    web_calls = 0
+
     while True:
         resp = _query_files_page(api_key, cursor)
+        web_calls += 1
         if total is None:
             total = int(resp.get("total", 0))
         batch = resp.get("publishedfiledetails") or []
+        found_new_on_page = False
         for it in batch:
-            pfid = it.get("publishedfileid")
+            pfid = str(it.get("publishedfileid") or "")
             if not pfid or pfid in seen:
                 continue
             seen.add(pfid)
-            try:
-                meta = json.loads(it.get("metadata") or "{}")["ballest"]
-                board = meta["leaderboard_name_current"]
-                medals = [float(t) for t in meta["medal_times_by_index"]]
-            except (KeyError, TypeError, ValueError, json.JSONDecodeError):
-                continue
-            votes = it.get("vote_data") or {}
-            maps.append(
-                {
-                    "pfid": str(pfid),
-                    "title": it.get("title") or meta.get("level_display_name") or str(pfid),
-                    "creator": meta.get("creator_name", ""),
-                    "cid": str(it.get("creator") or ""),
-                    "preview": it.get("preview_url") or "",
-                    "created": int(it.get("time_created") or 0),
-                    "medals": medals,
-                    "board": board,
-                    "sessions": int(it.get("lifetime_playtime_sessions") or 0),
-                    "subs": int(it.get("lifetime_subscriptions") or 0),
-                    "weekPlays": int((it.get("playtime_stats") or {}).get("num_sessions") or 0),
-                    "votesUp": int(votes.get("votes_up") or 0),
-                    "votesDown": int(votes.get("votes_down") or 0),
-                    "voteScore": float(votes.get("score") or 0),
-                }
-            )
+            if known_ids is None or pfid not in known_ids:
+                found_new_on_page = True
+            parsed = _parse_map_item(it)
+            if parsed:
+                maps.append(parsed)
+        if stop_when_known and known_ids and not found_new_on_page:
+            break
         nxt = resp.get("next_cursor")
         if not batch or not nxt or nxt == cursor or len(seen) >= total:
             break
         cursor = nxt
-    return maps
+        time.sleep(0.15)
+    return maps, web_calls
 
 
-def resolve_names(api_key: str, steam_ids: set[str]) -> dict[str, dict]:
+def resolve_names(api_key: str, steam_ids: set[str]) -> tuple[dict[str, dict], int]:
     out: dict[str, dict] = {}
     ids = sorted(sid for sid in steam_ids if sid.isdigit() and len(sid) == 17)
+    web_calls = 0
     for i in range(0, len(ids), 100):
         chunk = ids[i : i + 100]
         q = urllib.parse.urlencode({"key": api_key, "steamids": ",".join(chunk)})
         url = f"{STEAM_API}/ISteamUser/GetPlayerSummaries/v2/?{q}"
         try:
             with urllib.request.urlopen(url, timeout=30) as resp:  # noqa: S310
+                web_calls += 1
                 players = json.load(resp).get("response", {}).get("players", [])
             for p in players:
                 out[p["steamid"]] = {
@@ -139,8 +192,9 @@ def resolve_names(api_key: str, steam_ids: set[str]) -> dict[str, dict]:
                 }
         except Exception as err:
             print(f"  [warn] GetPlayerSummaries chunk failed: {err}")
-        time.sleep(0.25)
-    return out
+        if i + 100 < len(ids):
+            time.sleep(PLAYER_LOOKUP_DELAY_SECONDS)
+    return out, web_calls
 
 
 def fetch_daily_meta(daily_url: str, daily_key: str, day_str: str) -> dict | None:
@@ -238,7 +292,20 @@ def load_previous_snapshot() -> dict:
         return {}
 
 
-async def run_collector(*, full: bool = False, circuit_only: bool = False) -> None:
+def write_snapshot(snapshot: dict) -> None:
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    tmp = SNAPSHOT_PATH.with_suffix(".json.tmp")
+    tmp.write_text(json.dumps(snapshot), encoding="utf-8")
+    tmp.replace(SNAPSHOT_PATH)
+    print(f"Wrote Steam snapshot to {SNAPSHOT_PATH}")
+
+
+async def run_collector(
+    *,
+    full: bool = False,
+    circuit_only: bool = False,
+    new_only: bool = False,
+) -> None:
     refresh_token = _load_env("STEAM_REFRESH_TOKEN")
     api_key = _load_env("STEAM_API_KEY")
     daily_url = _load_env("BALLEST_DAILY_URL")
@@ -246,18 +313,54 @@ async def run_collector(*, full: bool = False, circuit_only: bool = False) -> No
 
     if not refresh_token:
         sys.exit("Missing STEAM_REFRESH_TOKEN. Mint one with collector/mint_token.py.")
-    if not api_key:
-        sys.exit("Missing STEAM_API_KEY.")
+    if not api_key and not circuit_only:
+        print("No STEAM_API_KEY set — running in --circuit-only mode using STEAM_REFRESH_TOKEN only.")
+        circuit_only = True
 
     prev = load_previous_snapshot()
     prev_maps = {m["pfid"]: m for m in prev.get("workshop", []) if "pfid" in m}
     prev_players = dict(prev.get("players", {}))
 
+    now_dt = datetime.now(UTC)
+    now_ts = now_dt.timestamp()
+    last_full_ts = _parse_iso(prev.get("lastFullSyncAt") or prev.get("fetchedAt"))
+    full_sync_due = full or not prev_maps or (now_ts - last_full_ts >= FULL_SYNC_INTERVAL_SECONDS)
+
+    # Smart default: if the last full incremental sync was < 2 hours ago, only check for new tracks.
+    effective_new_only = bool(new_only or (not circuit_only and not full_sync_due))
+    if effective_new_only and not new_only and prev_maps:
+        mins_left = max(1, int((FULL_SYNC_INTERVAL_SECONDS - (now_ts - last_full_ts)) / 60))
+        print(
+            f"Last full sync was <2h ago (next full sync in ~{mins_left}m). "
+            "Running lightweight new-tracks check only."
+        )
+
+    web_calls = 0
+    cm_calls = 0
+
     catalogue: list[dict] = []
-    if not circuit_only:
-        print("Fetching Workshop catalogue from Steam Web API...")
-        catalogue = fetch_workshop_catalogue(api_key)
-        print(f"  Found {len(catalogue)} Workshop maps.")
+    new_maps: list[dict] = []
+    if not circuit_only and api_key:
+        if effective_new_only and prev_maps:
+            print("Checking Steam Web API for newly uploaded Workshop tracks...")
+            recent, wc = fetch_workshop_catalogue(
+                api_key,
+                known_ids=set(prev_maps.keys()),
+                stop_when_known=True,
+            )
+            web_calls += wc
+            new_maps = [m for m in recent if m["pfid"] not in prev_maps]
+            print(f"  Found {len(new_maps)} new Workshop track(s) in {wc} request(s).")
+            if not new_maps:
+                # Nothing new and full sync is not due yet — skip Steam CM login and file rewrite!
+                print("  No new tracks; keeping existing snapshot untouched.")
+                print(f"Steam calls this run: web_api={web_calls}, cm_boards={cm_calls}")
+                return
+        else:
+            print("Fetching Workshop catalogue from Steam Web API...")
+            catalogue, wc = fetch_workshop_catalogue(api_key)
+            web_calls += wc
+            print(f"  Found {len(catalogue)} Workshop maps in {wc} request(s).")
 
     client = steam.Client()
     lock = asyncio.Lock()
@@ -267,76 +370,157 @@ async def run_collector(*, full: bool = False, circuit_only: bool = False) -> No
     async def on_ready():
         ready.set()
 
-    login_task = asyncio.create_task(client.start(refresh_token=refresh_token))
+    login_err: list[BaseException] = []
+
+    async def _login_steam():
+        try:
+            async with client:
+                await client.login(refresh_token=refresh_token)
+        except asyncio.CancelledError:
+            raise
+        except BaseException as exc:
+            login_err.append(exc)
+            print(f"  [login error] {type(exc).__name__}: {exc}")
+
+    login_task = asyncio.create_task(_login_steam())
     try:
-        await asyncio.wait_for(ready.wait(), timeout=90)
+        for _ in range(180):
+            if ready.is_set():
+                break
+            if login_task.done():
+                detail = f" ({login_err[0]})" if login_err else ""
+                raise RuntimeError(f"Steam login closed before ready{detail}")
+            await asyncio.sleep(0.5)
+        if not ready.is_set():
+            raise TimeoutError("Timed out waiting for Steam CM login (90s)")
         print("Connected to Steam CM.")
 
         all_ids: set[str] = set()
-        circuit_boards: dict[str, dict] = {}
-        for name, group in b.BOARDS:
-            lid = b.LEADERBOARD_IDS[name]
-            try:
-                total, rows = await fetch_board(client, lock, lid)
-                circuit_boards[name] = {
-                    "boardId": name,
-                    "group": group,
-                    "leaderboardId": lid,
-                    "entryCount": total,
-                    "rows": rows,
-                }
-                all_ids.update(r["steamId"] for r in rows)
-                print(f"  Circuit {name:30s} total={total:6d} pulled={len(rows)}")
-            except Exception as err:
-                print(f"  [warn] Circuit {name} failed: {err}")
+        circuit_boards: dict[str, dict] = dict(prev.get("circuit", {}))
+        events: dict[str, dict] = dict(prev.get("events", {}))
 
-        events: dict[str, dict] = {}
-        for name, (lid, title) in b.EVENT_BOARDS.items():
-            try:
-                total, rows = await fetch_board(client, lock, lid)
-                events[name] = {
-                    "boardId": name,
-                    "title": title,
-                    "leaderboardId": lid,
-                    "entryCount": total,
-                    "rows": rows,
-                }
-                all_ids.update(r["steamId"] for r in rows)
-                print(f"  Event   {name:30s} total={total:6d} pulled={len(rows)}")
-            except Exception as err:
-                print(f"  [warn] Event {name} failed: {err}")
+        if not effective_new_only:
+            circuit_boards = {}
+            for name, group in b.BOARDS:
+                lid = b.LEADERBOARD_IDS[name]
+                try:
+                    total, rows = await fetch_board(client, lock, lid)
+                    cm_calls += 1
+                    circuit_boards[name] = {
+                        "boardId": name,
+                        "group": group,
+                        "leaderboardId": lid,
+                        "entryCount": total,
+                        "rows": rows,
+                    }
+                    all_ids.update(r["steamId"] for r in rows)
+                    print(f"  Circuit {name:30s} total={total:6d} pulled={len(rows)}")
+                except Exception as err:
+                    print(f"  [warn] Circuit {name} failed: {err}")
+                await asyncio.sleep(CIRCUIT_REQUEST_DELAY_SECONDS)
 
-        workshop_out: list[dict] = []
-        if not circuit_only:
-            streak = 0
+            events = {}
+            for name, (lid, title) in b.EVENT_BOARDS.items():
+                try:
+                    total, rows = await fetch_board(client, lock, lid)
+                    cm_calls += 1
+                    events[name] = {
+                        "boardId": name,
+                        "title": title,
+                        "leaderboardId": lid,
+                        "entryCount": total,
+                        "rows": rows,
+                    }
+                    all_ids.update(r["steamId"] for r in rows)
+                    print(f"  Event   {name:30s} total={total:6d} pulled={len(rows)}")
+                except Exception as err:
+                    print(f"  [warn] Event {name} failed: {err}")
+                await asyncio.sleep(CIRCUIT_REQUEST_DELAY_SECONDS)
+
+        workshop_out: list[dict] = list(prev.get("workshop", []))
+        if effective_new_only and new_maps:
+            new_entries: list[dict] = []
+            for item in new_maps:
+                lid = None
+                rows: list[dict] = []
+                entry_count = 0
+                try:
+                    lid = await find_map_board_id(client, lock, item["board"])
+                    cm_calls += 1
+                    if lid:
+                        entry_count, rows = await fetch_board(client, lock, int(lid))
+                        cm_calls += 1
+                        all_ids.update(r["steamId"] for r in rows)
+                except Exception as err:
+                    print(f"  [warn] New map {item['pfid']} failed: {err}")
+                if item.get("cid"):
+                    all_ids.add(item["cid"])
+                new_entries.append({**item, "leaderboardId": lid, "entryCount": entry_count, "rows": rows})
+                await asyncio.sleep(WORKSHOP_REQUEST_DELAY_SECONDS)
+            workshop_out = new_entries + workshop_out
+        elif not circuit_only:
+            # Prioritize brand-new maps, missing leaderboard IDs, and most recently played maps
+            # while capping moved board refreshes per run to keep Steam traffic gentle.
+            needs_refresh: list[str] = []
             for item in catalogue:
                 p = prev_maps.get(item["pfid"], {})
                 moved = (p.get("sessions"), p.get("subs")) != (item["sessions"], item["subs"])
+                if full or not p.get("leaderboardId") or moved:
+                    needs_refresh.append(item["pfid"])
+
+            if not full and len(needs_refresh) > MAX_MOVED_WORKSHOP_PER_RUN:
+                by_pfid = {m["pfid"]: m for m in catalogue}
+                needs_refresh.sort(
+                    key=lambda pid: (
+                        pid not in prev_maps,
+                        by_pfid[pid].get("weekPlays", 0),
+                        by_pfid[pid].get("created", 0),
+                    ),
+                    reverse=True,
+                )
+                refresh_set = set(needs_refresh[:MAX_MOVED_WORKSHOP_PER_RUN])
+                print(
+                    f"  Throttling Workshop refreshes to {MAX_MOVED_WORKSHOP_PER_RUN} of "
+                    f"{len(needs_refresh)} changed map(s); the rest will update next cycle."
+                )
+            else:
+                refresh_set = set(needs_refresh)
+
+            workshop_out = []
+            streak = 0
+            for idx, item in enumerate(catalogue, start=1):
+                p = prev_maps.get(item["pfid"], {})
                 lid = p.get("leaderboardId")
                 rows = p.get("rows", [])
                 entry_count = p.get("entryCount", 0)
-                if (full or moved or not lid) and streak < WORKSHOP_GIVE_UP:
+                if item["pfid"] in refresh_set and streak < WORKSHOP_GIVE_UP:
                     try:
                         if not lid:
                             lid = await find_map_board_id(client, lock, item["board"])
+                            cm_calls += 1
                         if lid:
                             entry_count, rows = await fetch_board(client, lock, int(lid))
+                            cm_calls += 1
                             all_ids.update(r["steamId"] for r in rows)
                         streak = 0
                     except Exception as err:
                         streak += 1
                         print(f"  [warn] Map {item['pfid']} failed: {err}")
+                    await asyncio.sleep(WORKSHOP_REQUEST_DELAY_SECONDS)
                 if item.get("cid"):
                     all_ids.add(item["cid"])
                 workshop_out.append({**item, "leaderboardId": lid, "entryCount": entry_count, "rows": rows})
+                if idx % 200 == 0 or idx == len(catalogue):
+                    print(f"  Workshop progress: {idx}/{len(catalogue)}")
 
         daily_out = prev.get("daily")
-        if daily_url and daily_key:
-            today = datetime.now(UTC).date().isoformat()
+        if not effective_new_only and daily_url and daily_key:
+            today = now_dt.date().isoformat()
             challenge = fetch_daily_meta(daily_url, daily_key, today)
             if challenge:
                 lid = int(challenge["leaderboard_id"])
                 total, rows = await fetch_board(client, lock, lid)
+                cm_calls += 1
                 all_ids.update(r["steamId"] for r in rows)
                 daily_out = {
                     "date": str(challenge["date"]),
@@ -352,33 +536,43 @@ async def run_collector(*, full: bool = False, circuit_only: bool = False) -> No
                 print(f"  Daily   {today:30s} total={total:6d} pulled={len(rows)}")
 
         missing_ids = all_ids - set(prev_players.keys())
-        if missing_ids:
-            print(f"Resolving {len(missing_ids)} player profiles via Steam Web API...")
-            prev_players.update(resolve_names(api_key, missing_ids))
+        if missing_ids and api_key:
+            print(f"Resolving {len(missing_ids)} new player profile(s) via Steam Web API...")
+            resolved, wc = resolve_names(api_key, missing_ids)
+            web_calls += wc
+            prev_players.update(resolved)
+        elif missing_ids:
+            print(f"Skipping Web API profile lookup (no STEAM_API_KEY); {len(missing_ids)} IDs kept in snapshot.")
 
         snapshot = {
             "appId": b.APP_ID,
             "source": "steam-direct",
-            "fetchedAt": datetime.now(UTC).isoformat(),
+            "fetchedAt": now_dt.isoformat(),
+            "lastNewTrackCheckAt": now_dt.isoformat(),
+            "lastFullSyncAt": prev.get("lastFullSyncAt") if effective_new_only else now_dt.isoformat(),
             "circuit": circuit_boards,
             "events": events,
-            "workshop": workshop_out if not circuit_only else prev.get("workshop", []),
+            "workshop": workshop_out,
             "daily": daily_out,
             "players": prev_players,
         }
 
-        OUT_DIR.mkdir(parents=True, exist_ok=True)
-        tmp = SNAPSHOT_PATH.with_suffix(".json.tmp")
-        tmp.write_text(json.dumps(snapshot), encoding="utf-8")
-        tmp.replace(SNAPSHOT_PATH)
-        print(f"Wrote Steam snapshot to {SNAPSHOT_PATH}")
+        write_snapshot(snapshot)
+        print(f"Steam calls this run: web_api={web_calls}, cm_boards={cm_calls}")
     finally:
-        await client.close()
+        with contextlib.suppress(BaseException):
+            await client.close()
         login_task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
+        with contextlib.suppress(BaseException):
             await login_task
 
 
 if __name__ == "__main__":
     args = set(sys.argv[1:])
-    asyncio.run(run_collector(full="--full" in args, circuit_only="--circuit-only" in args))
+    asyncio.run(
+        run_collector(
+            full="--full" in args,
+            circuit_only="--circuit-only" in args,
+            new_only="--new-only" in args,
+        )
+    )

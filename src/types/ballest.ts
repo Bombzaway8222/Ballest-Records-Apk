@@ -261,21 +261,96 @@ export interface PlayerMadeMap {
   } | null;
 }
 
-export interface PrefabItem {
-  slug: string;
-  name: string;
-  description: string;
-  tags: string[];
-  pieces: number;
-  bytes: number;
-  createdAt: string;
-  updatedAt: string;
-  favorites: number;
-  uploader: {
-    steamId: string;
-    name: string;
-    isPlayer: boolean;
+export interface PlayerStatsLeader {
+  steamId: string;
+  persona: string;
+  avatar: string | null;
+  wrAll: number;
+  wrCircuit: number;
+  wrWorkshop: number;
+  podiumAll: number;
+  authorMedals: number;
+  goldMedals: number;
+  workshopFinished: number;
+  circuitFinished: number;
+}
+
+export interface PlayerActivityBucket {
+  label: string;
+  players: number;
+}
+
+export interface CircuitTrackStat {
+  boardId: string;
+  label: string;
+  group: string;
+  runs: number;
+  bestScore: number | null;
+  leaderSteamId: string | null;
+  leaderPersona: string | null;
+}
+
+export interface WorkshopMapHighlight {
+  pfid: string;
+  title: string;
+  creator: string;
+  preview: string;
+  runs: number;
+  authorSec: number | null;
+  authorBeaten: number;
+  recordScore: number | null;
+  recordHolderSteamId: string | null;
+  recordHolderPersona: string | null;
+}
+
+export interface PlayerLeaderboardPosition<T> {
+  rank: number;
+  total: number;
+  entry: T;
+}
+
+export interface ViewerLeaderboardRankings {
+  byWr: PlayerLeaderboardPosition<PlayerStatsLeader> | null;
+  byAuthor: PlayerLeaderboardPosition<PlayerStatsLeader> | null;
+  byPodiums: PlayerLeaderboardPosition<PlayerStatsLeader> | null;
+  byActive: PlayerLeaderboardPosition<PlayerStatsLeader> | null;
+  creators: PlayerLeaderboardPosition<CreatorStat> | null;
+}
+
+export interface PlayerStatsData {
+  asOf: string | null;
+  totals: {
+    rankedPlayers: number;
+    workshopMaps: number;
+    mapsWithRuns: number;
+    circuitTracks: number;
+    creators: number;
+    workshopRuns: number;
+    circuitRuns: number;
+    totalRuns: number;
+    authorBeatenRuns: number;
+    avgRunsPerMap: number;
+    avgMapsPerPlayer: number;
   };
+  medalBreakdown: {
+    author: number;
+    gold: number;
+    silver: number;
+    bronze: number;
+    unranked: number;
+  };
+  activityBuckets: PlayerActivityBucket[];
+  leaders: {
+    byWr: PlayerStatsLeader[];
+    byAuthor: PlayerStatsLeader[];
+    byPodiums: PlayerStatsLeader[];
+    byActive: PlayerStatsLeader[];
+  };
+  topCreators: CreatorStat[];
+  mostPlayedMaps: WorkshopMapHighlight[];
+  unbeatenAuthorMaps: WorkshopMapHighlight[];
+  circuitTracks: CircuitTrackStat[];
+  viewerRankings?: ViewerLeaderboardRankings | null;
 }
 
 export interface CreatorStat {

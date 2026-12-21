@@ -22,7 +22,7 @@ import {
   fetchOverview,
   fetchPlayerDetail,
   fetchPlayersIndex,
-  fetchPrefabs,
+  fetchPlayerStats,
   getSnapshotStatus,
 } from './steamSnapshotStore.ts';
 import {
@@ -144,7 +144,8 @@ app.get('/api/maps', async (req, res) => {
 
 app.get('/api/map/:pfid', async (req, res) => {
   try {
-    const detail = await fetchMapDetail(req.params.pfid, parseRefresh(req));
+    const limit = req.query.limit ? Number(req.query.limit) : undefined;
+    const detail = await fetchMapDetail(req.params.pfid, parseRefresh(req), limit);
     res.json(detail);
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Failed to fetch map';
@@ -155,7 +156,8 @@ app.get('/api/map/:pfid', async (req, res) => {
 app.get('/api/circuit', async (req, res) => {
   try {
     const boardId = String(req.query.board || 'OverallLeaderboard_EASeason2');
-    const data = await fetchCircuitBoard(boardId, parseRefresh(req));
+    const limit = req.query.limit ? Number(req.query.limit) : undefined;
+    const data = await fetchCircuitBoard(boardId, parseRefresh(req), limit);
     res.json(data);
   } catch (err) {
     res.status(400).json({ error: err instanceof Error ? err.message : 'Failed to fetch circuit board' });
@@ -253,12 +255,14 @@ app.get('/api/campaign/:slug', async (req, res) => {
   }
 });
 
-app.get('/api/prefabs', async (req, res) => {
+app.get('/api/stats', async (req, res) => {
   try {
-    const items = await fetchPrefabs(parseRefresh(req));
-    res.json({ total: items.length, items });
+    const rawSteamId = typeof req.query.steamId === 'string' ? req.query.steamId.trim() : '';
+    const steamId = /^\d{17}$/.test(rawSteamId) ? rawSteamId : undefined;
+    const data = await fetchPlayerStats(parseRefresh(req), steamId);
+    res.json(data);
   } catch (err) {
-    res.status(502).json({ error: err instanceof Error ? err.message : 'Failed to fetch prefabs' });
+    res.status(502).json({ error: err instanceof Error ? err.message : 'Failed to load player stats' });
   }
 });
 
@@ -397,7 +401,7 @@ app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
     res
       .status(400)
       .type('html')
-      .send(renderOAuthCallbackErrorHtml('Steam sign-in was cancelled. No changes were made.', 'cancelled'));
+      .send(renderOAuthCallbackErrorHtml('Steam sign-in was cancelled. No changes were made.', 'cancelled', currentOrigin));
     return;
   }
 
@@ -409,6 +413,7 @@ app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
         renderOAuthCallbackErrorHtml(
           openidError ? `Steam returned an error: ${openidError}` : 'Steam returned an error during sign-in.',
           'steam_error',
+          currentOrigin,
         ),
       );
     return;
@@ -429,6 +434,7 @@ app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
         renderOAuthCallbackErrorHtml(
           'Steam did not return all required sign-in parameters. Please return to the app and try signing in again.',
           'missing_params',
+          currentOrigin,
         ),
       );
     return;
@@ -443,6 +449,7 @@ app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
         renderOAuthCallbackErrorHtml(
           'Your Steam sign-in session expired or did not match this domain. Please return to the app and try again.',
           'invalid_state',
+          currentOrigin,
         ),
       );
     return;
@@ -458,6 +465,7 @@ app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
           renderOAuthCallbackErrorHtml(
             'Steam could not verify your sign-in response. Please return to the app and try again.',
             verification.reason || 'verification_failed',
+            stateResult.origin,
           ),
         );
       return;
@@ -478,6 +486,7 @@ app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
         renderOAuthCallbackErrorHtml(
           'Steam sign-in ran into a server error. Please return to the app and try again.',
           'server_error',
+          stateResult.origin,
         ),
       );
   }

@@ -16,14 +16,20 @@ import type {
   LeaderboardRow,
   MapDetail,
   OverviewData,
+  CircuitTrackStat,
+  PlayerActivityBucket,
   PlayerDetailData,
+  PlayerLeaderboardPosition,
   PlayerMadeMap,
   PlayerSeasonSummary,
   PlayersIndexData,
+  PlayerStatsData,
+  PlayerStatsLeader,
   PlayerTrackFinish,
   PlayerWorkshopEntry,
-  PrefabItem,
   Top3Tuple,
+  ViewerLeaderboardRankings,
+  WorkshopMapHighlight,
   WorkshopMapItem,
 } from '../types/ballest.ts';
 import {
@@ -137,14 +143,48 @@ const CIRCUIT_TRACK_BOARDS = new Set(
   Object.keys(TRACK_LABELS).filter((k) => !k.startsWith('OverallLeaderboard'))
 );
 
+const SCORE_SCALE = 100_000;
+const DEFAULT_BOARD_ROW_LIMIT = 500;
+const MAX_BOARD_ROW_LIMIT = 5000;
+
 let cachedMtimeMs = -1;
 let cachedSnapshot: SteamSnapshotFile | null = null;
+let cachedWorkshopByPfid: Map<string, SnapshotWorkshopItem> | null = null;
+let cachedMadeByCid: Map<string, SnapshotWorkshopItem[]> | null = null;
+let cachedWorkshopItems: WorkshopMapItem[] | null = null;
+let cachedPlayersIndex: PlayersIndexData | null = null;
+let cachedPlayersById: Map<string, GlobalPlayerStat> | null = null;
+let cachedCreators: CreatorStat[] | null = null;
+interface CachedLeaderboardRankMaps {
+  byWr: Map<string, PlayerLeaderboardPosition<PlayerStatsLeader>>;
+  byAuthor: Map<string, PlayerLeaderboardPosition<PlayerStatsLeader>>;
+  byPodiums: Map<string, PlayerLeaderboardPosition<PlayerStatsLeader>>;
+  byActive: Map<string, PlayerLeaderboardPosition<PlayerStatsLeader>>;
+  creators: Map<string, PlayerLeaderboardPosition<CreatorStat>>;
+}
+
+let cachedPlayerStats: PlayerStatsData | null = null;
+let cachedLeaderboardRanks: CachedLeaderboardRankMaps | null = null;
+let cachedPodiums = new Map<string, Record<string, CircuitPodiumCounts>>();
+
+function resetDerivedCaches(): void {
+  cachedWorkshopByPfid = null;
+  cachedMadeByCid = null;
+  cachedWorkshopItems = null;
+  cachedPlayersIndex = null;
+  cachedPlayersById = null;
+  cachedCreators = null;
+  cachedPlayerStats = null;
+  cachedLeaderboardRanks = null;
+  cachedPodiums = new Map();
+}
 
 export function loadSteamSnapshot(bypassCache = false): SteamSnapshotFile | null {
   try {
     if (!fs.existsSync(SNAPSHOT_PATH)) {
       cachedMtimeMs = -1;
       cachedSnapshot = null;
+      resetDerivedCaches();
       return null;
     }
     const stat = fs.statSync(SNAPSHOT_PATH);
@@ -165,10 +205,39 @@ export function loadSteamSnapshot(bypassCache = false): SteamSnapshotFile | null
     };
     cachedMtimeMs = stat.mtimeMs;
     cachedSnapshot = normalized;
+    resetDerivedCaches();
     return normalized;
   } catch {
     return null;
   }
+}
+
+function getWorkshopByPfid(snap: SteamSnapshotFile): Map<string, SnapshotWorkshopItem> {
+  if (!cachedWorkshopByPfid) {
+    cachedWorkshopByPfid = new Map();
+    for (const item of snap.workshop) {
+      cachedWorkshopByPfid.set(item.pfid, item);
+    }
+  }
+  return cachedWorkshopByPfid;
+}
+
+function getMadeByCid(snap: SteamSnapshotFile): Map<string, SnapshotWorkshopItem[]> {
+  if (!cachedMadeByCid) {
+    cachedMadeByCid = new Map();
+    for (const item of snap.workshop) {
+      if (!item.cid) continue;
+      const list = cachedMadeByCid.get(item.cid);
+      if (list) list.push(item);
+      else cachedMadeByCid.set(item.cid, [item]);
+    }
+  }
+  return cachedMadeByCid;
+}
+
+function clampRowLimit(limit?: number): number {
+  if (!limit || !Number.isFinite(limit)) return DEFAULT_BOARD_ROW_LIMIT;
+  return Math.min(MAX_BOARD_ROW_LIMIT, Math.max(10, Math.floor(limit)));
 }
 
 export function getSnapshotStatus() {
@@ -184,15 +253,14 @@ export function getSnapshotStatus() {
   };
 }
 
-function formatScoreMs(ms: number): string {
-  const safe = Math.max(0, Math.round(ms));
-  const minutes = Math.floor(safe / 60_000);
-  const seconds = Math.floor((safe % 60_000) / 1_000);
-  const rem = safe % 1_000;
+function formatScoreValue(score: number): string {
+  const safeSeconds = Math.max(0, score / SCORE_SCALE);
+  const minutes = Math.floor(safeSeconds / 60);
+  const seconds = safeSeconds - minutes * 60;
   if (minutes > 0) {
-    return `${minutes}:${String(seconds).padStart(2, '0')}.${String(rem).padStart(3, '0')}`;
+    return `${minutes}:${seconds.toFixed(3).padStart(6, '0')}`;
   }
-  return `${seconds}.${String(rem).padStart(3, '0')}`;
+  return `${seconds.toFixed(3)}s`;
 }
 
 function getPersona(snap: SteamSnapshotFile | null, steamId: string): string {
@@ -206,10 +274,12 @@ function getAvatar(snap: SteamSnapshotFile | null, steamId: string): string | nu
 function toLeaderboardRows(
   rows: SnapshotRow[],
   snap: SteamSnapshotFile | null,
-  isPoints = false
+  isPoints = false,
+  limit?: number
 ): LeaderboardRow[] {
   const leaderScore = rows.length > 0 ? rows[0].score : null;
-  return rows.map((r, idx) => ({
+  const sliced = limit && rows.length > limit ? rows.slice(0, limit) : rows;
+  return sliced.map((r, idx) => ({
     rank: r.rank || idx + 1,
     steamId: r.steamId,
     persona: getPersona(snap, r.steamId),
@@ -226,16 +296,16 @@ function toWorkshopMapItem(item: SnapshotWorkshopItem, snap: SteamSnapshotFile |
   const rows = Array.isArray(item.rows) ? item.rows : [];
   const top3: Top3Tuple[] = rows.slice(0, 3).map((r) => [r.steamId, getPersona(snap, r.steamId), r.score]);
   const gap13 = rows.length >= 3 ? rows[2].score - rows[0].score : null;
-  const authorMs = authorSec !== null ? authorSec * 1000 : null;
+  const authorTicks = authorSec !== null ? authorSec * SCORE_SCALE : null;
   const authorBeaten =
-    authorMs !== null && rows.length > 0
-      ? rows.filter((r) => r.score <= authorMs).length
+    authorTicks !== null && rows.length > 0
+      ? rows.filter((r) => r.score <= authorTicks).length
       : rows.length > 0
         ? 0
         : null;
   const crowd =
     rows.length >= 10 && rows[0].score > 0
-      ? Number(((rows[Math.min(9, rows.length - 1)].score - rows[0].score) / 1000).toFixed(3))
+      ? Number(((rows[Math.min(9, rows.length - 1)].score - rows[0].score) / SCORE_SCALE).toFixed(3))
       : null;
 
   return {
@@ -258,9 +328,9 @@ function toWorkshopMapItem(item: SnapshotWorkshopItem, snap: SteamSnapshotFile |
   };
 }
 
-function earnMedal(scoreMs: number, medals: number[] | null | undefined): string {
+function earnMedal(score: number, medals: number[] | null | undefined): string {
   if (!medals || medals.length === 0) return 'none';
-  const sec = scoreMs / 1000;
+  const sec = score / SCORE_SCALE;
   if (medals.length >= 4 && sec <= medals[3]) return 'author';
   if (medals.length >= 3 && sec <= medals[2]) return 'gold';
   if (medals.length >= 2 && sec <= medals[1]) return 'silver';
@@ -269,6 +339,10 @@ function earnMedal(scoreMs: number, medals: number[] | null | undefined): string
 }
 
 function computePodiums(snap: SteamSnapshotFile, groupFilter?: string): Record<string, CircuitPodiumCounts> {
+  const key = groupFilter || '__all__';
+  const hit = cachedPodiums.get(key);
+  if (hit) return hit;
+
   const pods: Record<string, CircuitPodiumCounts> = {};
   for (const [boardId, board] of Object.entries(snap.circuit)) {
     if (!CIRCUIT_TRACK_BOARDS.has(boardId)) continue;
@@ -280,13 +354,17 @@ function computePodiums(snap: SteamSnapshotFile, groupFilter?: string): Record<s
       else if (r.rank === 3) entry.bronze++;
     }
   }
+  cachedPodiums.set(key, pods);
   return pods;
 }
 
 export async function fetchAllMaps(bypass = false): Promise<WorkshopMapItem[]> {
   const snap = loadSteamSnapshot(bypass);
   if (snap && snap.workshop.length > 0) {
-    return snap.workshop.map((item) => toWorkshopMapItem(item, snap));
+    if (!cachedWorkshopItems) {
+      cachedWorkshopItems = snap.workshop.map((item) => toWorkshopMapItem(item, snap));
+    }
+    return cachedWorkshopItems;
   }
   // If STEAM_API_KEY is configured, pull the full catalogue with medal times from IPublishedFileService
   if (hasSteamApiKey()) {
@@ -305,14 +383,15 @@ export async function fetchAllMaps(bypass = false): Promise<WorkshopMapItem[]> {
   }
 }
 
-export async function fetchMapDetail(pfid: string, bypass = false): Promise<MapDetail> {
+export async function fetchMapDetail(pfid: string, bypass = false, rowLimit?: number): Promise<MapDetail> {
   if (!/^\d{5,15}$/.test(pfid)) {
     throw new Error('Invalid Workshop map ID.');
   }
   const snap = loadSteamSnapshot(bypass);
-  const snapItem = snap?.workshop.find((m) => m.pfid === pfid);
+  const snapItem = snap ? getWorkshopByPfid(snap).get(pfid) : undefined;
   if (snapItem) {
-    const rows = toLeaderboardRows(snapItem.rows || [], snap, false);
+    const rawRows = snapItem.rows || [];
+    const rows = toLeaderboardRows(rawRows, snap, false, clampRowLimit(rowLimit));
     const createdDate =
       snapItem.created > 0 ? new Date(snapItem.created * 1000).toISOString().slice(0, 10) : null;
     return {
@@ -321,9 +400,9 @@ export async function fetchMapDetail(pfid: string, bypass = false): Promise<MapD
       creator: snapItem.creator,
       creatorId: snapItem.cid || null,
       preview: snapItem.preview,
-      record: rows.length > 0 ? rows[0].score : null,
+      record: rawRows.length > 0 ? rawRows[0].score : null,
       medals: snapItem.medals?.length ? snapItem.medals : null,
-      runs: String(snapItem.entryCount || rows.length),
+      runs: String(snapItem.entryCount || rawRows.length),
       plays: String(snapItem.sessions || 0),
       published: createdDate,
       steamWorkshopUrl: `https://steamcommunity.com/sharedfiles/filedetails/?id=${snapItem.pfid}`,
@@ -385,7 +464,11 @@ export async function fetchMapDetail(pfid: string, bypass = false): Promise<MapD
   );
 }
 
-export async function fetchCircuitBoard(boardId: string, bypass = false): Promise<CircuitBoardData> {
+export async function fetchCircuitBoard(
+  boardId: string,
+  bypass = false,
+  rowLimit?: number
+): Promise<CircuitBoardData> {
   const snap = loadSteamSnapshot(bypass);
   const safeBoardId = Object.prototype.hasOwnProperty.call(TRACK_LABELS, boardId)
     ? boardId
@@ -399,13 +482,13 @@ export async function fetchCircuitBoard(boardId: string, bypass = false): Promis
     {
       label: 'Season 2',
       boardId: 'OverallLeaderboard_EASeason2',
-      meta: `${snap?.circuit['OverallLeaderboard_EASeason2']?.entryCount ?? 0} players`,
+      meta: `${(snap?.circuit['OverallLeaderboard_EASeason2']?.entryCount ?? 0).toLocaleString()} players`,
       active: group === 'Season 2',
     },
     {
       label: 'Season 1',
       boardId: 'OverallLeaderboard',
-      meta: `${snap?.circuit['OverallLeaderboard']?.entryCount ?? 0} players`,
+      meta: `${(snap?.circuit['OverallLeaderboard']?.entryCount ?? 0).toLocaleString()} players`,
       active: group === 'Season 1',
     },
   ];
@@ -424,18 +507,18 @@ export async function fetchCircuitBoard(boardId: string, bypass = false): Promis
         href: `#/circuit?board=${encodeURIComponent(id)}`,
         img: null,
         label,
-        bestTime: tb?.rows?.[0] ? formatScoreMs(tb.rows[0].score) : '—',
+        bestTime: tb?.rows?.[0] ? formatScoreValue(tb.rows[0].score) : '—',
         runs: tb ? `${tb.entryCount.toLocaleString()} runs` : 'No snapshot',
         active: id === safeBoardId,
       };
     });
 
-  const rows = board ? toLeaderboardRows(board.rows || [], snap, isOverall) : [];
+  const rows = board ? toLeaderboardRows(board.rows || [], snap, isOverall, clampRowLimit(rowLimit)) : [];
   const maxScore = rows.length > 0 ? Math.max(...rows.slice(0, 5).map((r) => r.score), 1) : 1;
   const topBars: CircuitTopBar[] = rows.slice(0, 5).map((r) => ({
     steamId: r.steamId,
     persona: r.persona,
-    scoreText: isOverall ? r.score.toLocaleString() : formatScoreMs(r.score),
+    scoreText: isOverall ? r.score.toLocaleString() : formatScoreValue(r.score),
     widthPct: isOverall
       ? Math.round((r.score / maxScore) * 100)
       : rows[0].score > 0
@@ -526,6 +609,9 @@ export async function fetchPlayersIndex(bypass = false): Promise<PlayersIndexDat
   if (!snap) {
     return { tracks: 0, maps: 0, totalPlayers: 0, players: [] };
   }
+  if (cachedPlayersIndex) {
+    return cachedPlayersIndex;
+  }
 
   const stats = new Map<string, GlobalPlayerStat>();
   const ensure = (steamId: string): GlobalPlayerStat => {
@@ -594,12 +680,14 @@ export async function fetchPlayersIndex(bypass = false): Promise<PlayersIndexDat
     (a, b) => b.wrAll - a.wrAll || b.podiumAll - a.podiumAll || b.mapsFinished - a.mapsFinished
   );
 
-  return {
+  cachedPlayersById = stats;
+  cachedPlayersIndex = {
     tracks: trackCount,
     maps: snap.workshop.length,
     totalPlayers: players.length,
     players,
   };
+  return cachedPlayersIndex;
 }
 
 export async function fetchPlayerDetail(steamId: string, bypass = false): Promise<PlayerDetailData> {
@@ -607,16 +695,25 @@ export async function fetchPlayerDetail(steamId: string, bypass = false): Promis
     throw new Error('Invalid 64-bit Steam ID.');
   }
   const snap = loadSteamSnapshot(bypass);
-  const summary = await fetchSteamPlayerSummary(steamId).catch(() => ({
-    steamId,
-    persona: getPersona(snap, steamId),
-    avatar: getAvatar(snap, steamId),
-    profileUrl: `https://steamcommunity.com/profiles/${steamId}/`,
-  }));
+  const snapPlayer = snap?.players[steamId];
+  const summary =
+    snapPlayer?.persona && snapPlayer.avatar
+      ? {
+          steamId,
+          persona: snapPlayer.persona,
+          avatar: snapPlayer.avatar,
+          profileUrl: snapPlayer.profileUrl || `https://steamcommunity.com/profiles/${steamId}/`,
+        }
+      : await fetchSteamPlayerSummary(steamId).catch(() => ({
+          steamId,
+          persona: getPersona(snap, steamId),
+          avatar: getAvatar(snap, steamId),
+          profileUrl: `https://steamcommunity.com/profiles/${steamId}/`,
+        }));
 
-  const persona = snap?.players[steamId]?.persona || summary.persona || steamId;
-  const avatar = snap?.players[steamId]?.avatar ?? summary.avatar ?? null;
-  const profileUrl = snap?.players[steamId]?.profileUrl || `https://steamcommunity.com/profiles/${steamId}/`;
+  const persona = snapPlayer?.persona || summary.persona || steamId;
+  const avatar = snapPlayer?.avatar ?? summary.avatar ?? null;
+  const profileUrl = snapPlayer?.profileUrl || summary.profileUrl || `https://steamcommunity.com/profiles/${steamId}/`;
 
   const seasons: PlayerSeasonSummary[] = [];
   let runCount = 0;
@@ -683,11 +780,11 @@ export async function fetchPlayerDetail(steamId: string, bypass = false): Promis
   const madeItems: WorkshopMapItem[] = [];
   const madeDetails: PlayerMadeMap[] = [];
 
-  for (const map of snap?.workshop || []) {
-    if (map.cid === steamId) {
+  if (snap) {
+    for (const map of getMadeByCid(snap).get(steamId) || []) {
       madeItems.push(toWorkshopMapItem(map, snap));
       const authorSec = map.medals?.length >= 4 ? map.medals[3] : null;
-      const authorMs = authorSec !== null ? authorSec * 1000 : null;
+      const authorTicks = authorSec !== null ? authorSec * SCORE_SCALE : null;
       madeDetails.push({
         pfid: map.pfid,
         title: map.title,
@@ -696,8 +793,8 @@ export async function fetchPlayerDetail(steamId: string, bypass = false): Promis
         runs: map.entryCount || map.rows?.length || 0,
         subs: map.subs || 0,
         beaten:
-          authorMs !== null && map.rows?.length
-            ? map.rows.filter((r) => r.score <= authorMs).length
+          authorTicks !== null && map.rows?.length
+            ? map.rows.filter((r) => r.score <= authorTicks).length
             : 0,
         recordScore: map.rows?.[0]?.score ?? null,
         recordHolder: map.rows?.[0]
@@ -705,7 +802,9 @@ export async function fetchPlayerDetail(steamId: string, bypass = false): Promis
           : null,
       });
     }
+  }
 
+  for (const map of snap?.workshop || []) {
     const row = map.rows?.find((r) => r.steamId === steamId);
     if (!row) continue;
     const lead = map.rows[0]?.score ?? row.score;
@@ -739,8 +838,8 @@ export async function fetchPlayerDetail(steamId: string, bypass = false): Promis
     });
   }
 
-  const playersIndex = await fetchPlayersIndex(false);
-  const globalStats = playersIndex.players.find((p) => p.steamId === steamId) || null;
+  await fetchPlayersIndex(false);
+  const globalStats = cachedPlayersById?.get(steamId) || null;
   const dailyRow = snap?.daily?.rows?.find((r) => r.steamId === steamId) || null;
   const dailyEntries =
     snap?.daily && dailyRow
@@ -845,12 +944,286 @@ export async function fetchCampaignDetail(slug: string, bypass = false): Promise
   };
 }
 
-export async function fetchPrefabs(_bypass = false): Promise<PrefabItem[]> {
-  return [];
+function buildRankMap<T extends { steamId: string }>(
+  sorted: T[],
+  getMetric: (item: T) => number,
+): Map<string, PlayerLeaderboardPosition<T>> {
+  const map = new Map<string, PlayerLeaderboardPosition<T>>();
+  const total = sorted.length;
+  let lastMetric: number | null = null;
+  let lastRank = 0;
+  for (let i = 0; i < sorted.length; i++) {
+    const item = sorted[i];
+    const metric = getMetric(item);
+    const rank = lastMetric !== null && metric === lastMetric ? lastRank : i + 1;
+    lastMetric = metric;
+    lastRank = rank;
+    if (item.steamId && !map.has(item.steamId)) {
+      map.set(item.steamId, { rank, total, entry: item });
+    }
+  }
+  return map;
+}
+
+function lookupViewerRankings(
+  ranks: CachedLeaderboardRankMaps | null,
+  steamId?: string,
+): ViewerLeaderboardRankings | null {
+  if (!ranks || !steamId || !/^\d{17}$/.test(steamId)) return null;
+  return {
+    byWr: ranks.byWr.get(steamId) ?? null,
+    byAuthor: ranks.byAuthor.get(steamId) ?? null,
+    byPodiums: ranks.byPodiums.get(steamId) ?? null,
+    byActive: ranks.byActive.get(steamId) ?? null,
+    creators: ranks.creators.get(steamId) ?? null,
+  };
+}
+
+export async function fetchPlayerStats(
+  bypass = false,
+  steamId?: string,
+): Promise<PlayerStatsData> {
+  const snap = loadSteamSnapshot(bypass);
+  if (snap && cachedPlayerStats) {
+    const viewerRankings = lookupViewerRankings(cachedLeaderboardRanks, steamId);
+    return viewerRankings ? { ...cachedPlayerStats, viewerRankings } : cachedPlayerStats;
+  }
+
+  if (!snap) {
+    const maps = await fetchAllMaps(false);
+    const creators = await fetchCreators(false);
+    return {
+      asOf: null,
+      totals: {
+        rankedPlayers: 0,
+        workshopMaps: maps.length,
+        mapsWithRuns: 0,
+        circuitTracks: 0,
+        creators: creators.length,
+        workshopRuns: 0,
+        circuitRuns: 0,
+        totalRuns: 0,
+        authorBeatenRuns: 0,
+        avgRunsPerMap: 0,
+        avgMapsPerPlayer: 0,
+      },
+      medalBreakdown: { author: 0, gold: 0, silver: 0, bronze: 0, unranked: 0 },
+      activityBuckets: [],
+      leaders: { byWr: [], byAuthor: [], byPodiums: [], byActive: [] },
+      topCreators: creators.sort((a, b) => b.mapsCount - a.mapsCount).slice(0, 10),
+      mostPlayedMaps: [],
+      unbeatenAuthorMaps: [],
+      circuitTracks: [],
+    };
+  }
+
+  const creators = await fetchCreators(false);
+  const byPlayer = new Map<string, PlayerStatsLeader>();
+  const ensure = (steamId: string): PlayerStatsLeader => {
+    let entry = byPlayer.get(steamId);
+    if (!entry) {
+      entry = {
+        steamId,
+        persona: getPersona(snap, steamId),
+        avatar: getAvatar(snap, steamId),
+        wrAll: 0,
+        wrCircuit: 0,
+        wrWorkshop: 0,
+        podiumAll: 0,
+        authorMedals: 0,
+        goldMedals: 0,
+        workshopFinished: 0,
+        circuitFinished: 0,
+      };
+      byPlayer.set(steamId, entry);
+    }
+    return entry;
+  };
+
+  let circuitRuns = 0;
+  const circuitTracks: CircuitTrackStat[] = [];
+  for (const [boardId, label] of Object.entries(TRACK_LABELS)) {
+    if (boardId.startsWith('OverallLeaderboard')) continue;
+    const board = snap.circuit[boardId];
+    if (!board) continue;
+    const rows = board.rows || [];
+    const runCount = board.entryCount || rows.length;
+    circuitRuns += runCount;
+    for (const r of rows) {
+      const p = ensure(r.steamId);
+      p.circuitFinished++;
+      if (r.rank === 1) {
+        p.wrCircuit++;
+        p.wrAll++;
+      }
+      if (r.rank <= 3) p.podiumAll++;
+    }
+    const lead = rows[0];
+    circuitTracks.push({
+      boardId,
+      label,
+      group: board.group || (boardId.includes('S2') ? 'Season 2' : 'Season 1'),
+      runs: runCount,
+      bestScore: lead ? lead.score : null,
+      leaderSteamId: lead ? lead.steamId : null,
+      leaderPersona: lead ? getPersona(snap, lead.steamId) : null,
+    });
+  }
+
+  const medalBreakdown = { author: 0, gold: 0, silver: 0, bronze: 0, unranked: 0 };
+  let workshopRuns = 0;
+  let mapsWithRuns = 0;
+  const mapHighlights: WorkshopMapHighlight[] = [];
+  const unbeatenAuthorMaps: WorkshopMapHighlight[] = [];
+
+  for (const map of snap.workshop) {
+    const rows = map.rows || [];
+    const runCount = map.entryCount || rows.length;
+    workshopRuns += runCount;
+    if (rows.length > 0) mapsWithRuns++;
+
+    const medals = Array.isArray(map.medals) ? map.medals : [];
+    const authorSec = medals.length >= 4 ? medals[3] : null;
+    const authorTicks = authorSec !== null ? authorSec * SCORE_SCALE : null;
+    let mapAuthorBeaten = 0;
+
+    for (const r of rows) {
+      const p = ensure(r.steamId);
+      p.workshopFinished++;
+      if (r.rank === 1) {
+        p.wrWorkshop++;
+        p.wrAll++;
+      }
+      if (r.rank <= 3) p.podiumAll++;
+
+      const m = earnMedal(r.score, medals);
+      if (m === 'author') {
+        medalBreakdown.author++;
+        p.authorMedals++;
+        mapAuthorBeaten++;
+      } else if (m === 'gold') {
+        medalBreakdown.gold++;
+        p.goldMedals++;
+      } else if (m === 'silver') {
+        medalBreakdown.silver++;
+      } else if (m === 'bronze') {
+        medalBreakdown.bronze++;
+      } else {
+        medalBreakdown.unranked++;
+      }
+    }
+
+    const lead = rows[0];
+    const highlight: WorkshopMapHighlight = {
+      pfid: map.pfid,
+      title: map.title,
+      creator: map.creator,
+      preview: map.preview,
+      runs: runCount,
+      authorSec,
+      authorBeaten: mapAuthorBeaten,
+      recordScore: lead ? lead.score : null,
+      recordHolderSteamId: lead ? lead.steamId : null,
+      recordHolderPersona: lead ? getPersona(snap, lead.steamId) : null,
+    };
+    mapHighlights.push(highlight);
+
+    if (authorTicks !== null && rows.length >= 5 && mapAuthorBeaten === 0) {
+      unbeatenAuthorMaps.push(highlight);
+    }
+  }
+
+  const allPlayers = Array.from(byPlayer.values());
+  const bucketDefs: Array<[string, (n: number) => boolean]> = [
+    ['1 map', (n) => n === 1],
+    ['2–5 maps', (n) => n >= 2 && n <= 5],
+    ['6–20 maps', (n) => n >= 6 && n <= 20],
+    ['21–50 maps', (n) => n >= 21 && n <= 50],
+    ['51–100 maps', (n) => n >= 51 && n <= 100],
+    ['100+ maps', (n) => n > 100],
+  ];
+  const activityBuckets: PlayerActivityBucket[] = bucketDefs.map(([label, test]) => ({
+    label,
+    players: allPlayers.filter((p) => test(p.workshopFinished)).length,
+  }));
+
+  const wsPlayers = allPlayers.filter((p) => p.workshopFinished > 0);
+  const totalWsFinishes = wsPlayers.reduce((sum, p) => sum + p.workshopFinished, 0);
+
+  const sortedCreators = [...creators].sort(
+    (a, b) => b.totalRuns - a.totalRuns || b.mapsCount - a.mapsCount,
+  );
+  const topCreators = sortedCreators.slice(0, 10);
+
+  const sortedByWr = [...allPlayers].sort((a, b) => b.wrAll - a.wrAll || b.podiumAll - a.podiumAll);
+  const sortedByAuthor = [...allPlayers].sort(
+    (a, b) => b.authorMedals - a.authorMedals || b.wrAll - a.wrAll,
+  );
+  const sortedByPodiums = [...allPlayers].sort(
+    (a, b) => b.podiumAll - a.podiumAll || b.wrAll - a.wrAll,
+  );
+  const sortedByActive = [...allPlayers].sort(
+    (a, b) =>
+      b.workshopFinished + b.circuitFinished - (a.workshopFinished + a.circuitFinished) ||
+      b.wrAll - a.wrAll,
+  );
+
+  cachedLeaderboardRanks = {
+    byWr: buildRankMap(sortedByWr, (p) => p.wrAll),
+    byAuthor: buildRankMap(sortedByAuthor, (p) => p.authorMedals),
+    byPodiums: buildRankMap(sortedByPodiums, (p) => p.podiumAll),
+    byActive: buildRankMap(sortedByActive, (p) => p.workshopFinished + p.circuitFinished),
+    creators: buildRankMap(sortedCreators, (c) => c.totalRuns),
+  };
+
+  const mostPlayedMaps = [...mapHighlights]
+    .sort((a, b) => b.runs - a.runs)
+    .slice(0, 8);
+
+  const unbeatenSorted = unbeatenAuthorMaps
+    .sort((a, b) => b.runs - a.runs)
+    .slice(0, 8);
+
+  cachedPlayerStats = {
+    asOf: snap.fetchedAt,
+    totals: {
+      rankedPlayers: allPlayers.length,
+      workshopMaps: snap.workshop.length,
+      mapsWithRuns,
+      circuitTracks: circuitTracks.length,
+      creators: creators.length,
+      workshopRuns,
+      circuitRuns,
+      totalRuns: workshopRuns + circuitRuns,
+      authorBeatenRuns: medalBreakdown.author,
+      avgRunsPerMap: mapsWithRuns > 0 ? Math.round(workshopRuns / mapsWithRuns) : 0,
+      avgMapsPerPlayer:
+        wsPlayers.length > 0 ? Number((totalWsFinishes / wsPlayers.length).toFixed(1)) : 0,
+    },
+    medalBreakdown,
+    activityBuckets,
+    leaders: {
+      byWr: sortedByWr.slice(0, 10),
+      byAuthor: sortedByAuthor.slice(0, 10),
+      byPodiums: sortedByPodiums.slice(0, 10),
+      byActive: sortedByActive.slice(0, 10),
+    },
+    topCreators,
+    mostPlayedMaps,
+    unbeatenAuthorMaps: unbeatenSorted,
+    circuitTracks,
+  };
+
+  const viewerRankings = lookupViewerRankings(cachedLeaderboardRanks, steamId);
+  return viewerRankings ? { ...cachedPlayerStats, viewerRankings } : cachedPlayerStats;
 }
 
 export async function fetchCreators(bypass = false): Promise<CreatorStat[]> {
-  const maps = await fetchAllMaps(bypass);
+  const snap = loadSteamSnapshot(bypass);
+  if (snap && cachedCreators) {
+    return cachedCreators;
+  }
+  const maps = await fetchAllMaps(false);
   const byCreator = new Map<string, CreatorStat & { topSessions: number }>();
   for (const m of maps) {
     const key = m.cid || m.creator;
@@ -886,14 +1259,18 @@ export async function fetchCreators(bypass = false): Promise<CreatorStat[]> {
       entry.topMapPreview = m.preview;
     }
   }
-  return Array.from(byCreator.values()).map(({ topSessions: _top, ...rest }) => rest);
+  const result = Array.from(byCreator.values()).map(({ topSessions: _top, ...rest }) => rest);
+  if (snap) {
+    cachedCreators = result;
+  }
+  return result;
 }
 
 export async function fetchOverview(bypass = false): Promise<OverviewData> {
   const snap = loadSteamSnapshot(bypass);
   const [maps, playersIndex, campaigns, livePlayers] = await Promise.all([
-    fetchAllMaps(bypass),
-    fetchPlayersIndex(bypass),
+    fetchAllMaps(snap ? false : bypass),
+    fetchPlayersIndex(false),
     fetchCampaigns(bypass),
     snap ? Promise.resolve(0) : fetchSteamCurrentPlayers().catch(() => 0),
   ]);
@@ -902,9 +1279,9 @@ export async function fetchOverview(bypass = false): Promise<OverviewData> {
     .slice(0, 6);
 
   const circuitData = snap?.circuit['OverallLeaderboard_EASeason2']
-    ? await fetchCircuitBoard('OverallLeaderboard_EASeason2', bypass)
+    ? await fetchCircuitBoard('OverallLeaderboard_EASeason2', false, 10)
     : null;
-  const dailyData = snap?.daily ? await fetchDaily(undefined, bypass) : null;
+  const dailyData = snap?.daily ? await fetchDaily(undefined, false) : null;
 
   return {
     asOf: snap?.fetchedAt ?? null,
