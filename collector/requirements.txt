@@ -1,0 +1,4 @@
+# Python 3.11+
+# aiohttp is pinned below 3.13 because steamio 1.1.3 imports AsyncStreamReaderMixin.
+steamio==1.1.3
+aiohttp>=3.10,<3.13

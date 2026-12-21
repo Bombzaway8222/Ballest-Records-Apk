@@ -3,6 +3,14 @@ import express from 'express';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  BALLEST_APP_ID,
+  fetchSteamCollection,
+  fetchSteamPlayerSummary,
+  fetchSteamWorkshopCatalogue,
+  hasSteamApiKey,
+  resolveSteamVanityUrl,
+} from './steamDirect.ts';
+import {
   fetchAllMaps,
   fetchCampaignDetail,
   fetchCampaigns,
@@ -312,6 +320,71 @@ app.get('/api/search', async (req, res) => {
     res.json({ maps: matchedMaps, players: matchedPlayers });
   } catch (err) {
     res.status(502).json({ error: err instanceof Error ? err.message : 'Search failed' });
+  }
+});
+
+// Direct Steam Web API Routes (recreated from will-ness-ai/ballest)
+app.get('/api/steam/status', (_req, res) => {
+  const snapshotPath = path.resolve(PROJECT_ROOT, 'collector', 'data', 'snapshot.json');
+  const snapshotPresent = fs.existsSync(snapshotPath);
+  let snapshotFetchedAt: string | null = null;
+  if (snapshotPresent) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(snapshotPath, 'utf8')) as { fetchedAt?: string };
+      snapshotFetchedAt = typeof parsed.fetchedAt === 'string' ? parsed.fetchedAt : null;
+    } catch {
+      snapshotFetchedAt = null;
+    }
+  }
+  res.json({
+    appId: BALLEST_APP_ID,
+    steamApiKeyConfigured: hasSteamApiKey(),
+    collectorSnapshotPresent: snapshotPresent,
+    snapshotFetchedAt,
+  });
+});
+
+app.get('/api/steam/workshop', async (req, res) => {
+  try {
+    const items = await fetchSteamWorkshopCatalogue(parseRefresh(req));
+    res.json({ appId: BALLEST_APP_ID, total: items.length, items });
+  } catch (err) {
+    res.status(hasSteamApiKey() ? 502 : 503).json({
+      error: err instanceof Error ? err.message : 'Failed to fetch Workshop catalogue from Steam',
+    });
+  }
+});
+
+app.get('/api/steam/collection/:id', async (req, res) => {
+  try {
+    const itemIds = await fetchSteamCollection(req.params.id);
+    res.json({ collectionId: req.params.id, total: itemIds.length, itemIds });
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : 'Failed to fetch Steam collection',
+    });
+  }
+});
+
+app.get('/api/steam/player/:steamId', async (req, res) => {
+  try {
+    const summary = await fetchSteamPlayerSummary(req.params.steamId);
+    res.json(summary);
+  } catch (err) {
+    res.status(400).json({
+      error: err instanceof Error ? err.message : 'Failed to fetch Steam player summary',
+    });
+  }
+});
+
+app.get('/api/steam/vanity/:name', async (req, res) => {
+  try {
+    const steamId = await resolveSteamVanityUrl(req.params.name);
+    res.json({ vanity: req.params.name, steamId });
+  } catch (err) {
+    res.status(hasSteamApiKey() ? 404 : 503).json({
+      error: err instanceof Error ? err.message : 'Failed to resolve Steam vanity URL',
+    });
   }
 });
 
