@@ -17,6 +17,7 @@ interface StatsViewProps {
   refreshSignal: number;
   highlightSteamId?: string | null;
   currentUser?: SteamAuthUser | null;
+  initialScope?: StatsScope;
   connecting?: boolean;
   onSignInWithSteam?: () => void;
   onSelectPlayer: (steamId: string) => void;
@@ -42,6 +43,7 @@ export function StatsView({
   refreshSignal,
   highlightSteamId,
   currentUser,
+  initialScope = 'community',
   connecting = false,
   onSignInWithSteam,
   onSelectPlayer,
@@ -54,11 +56,21 @@ export function StatsView({
   const [data, setData] = useState<PlayerStatsData | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [scope, setScope] = useState<StatsScope>('community');
+  const [scope, setScope] = useState<StatsScope>(
+    initialScope === 'mine' && currentUser ? 'mine' : 'community',
+  );
   const [leaderTab, setLeaderTab] = useState<LeaderTab>('byWr');
   const [seasonFilter, setSeasonFilter] = useState<'Season 2' | 'Season 1'>('Season 2');
   const leadersSectionRef = useRef<HTMLElement | null>(null);
   const viewerSteamId = currentUser?.steamId ?? highlightSteamId ?? null;
+
+  useEffect(() => {
+    if (initialScope === 'mine' && currentUser) {
+      setScope('mine');
+    } else if (initialScope === 'community') {
+      setScope('community');
+    }
+  }, [initialScope, currentUser]);
 
   useEffect(() => {
     if (!currentUser && scope === 'mine') {

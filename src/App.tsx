@@ -39,6 +39,7 @@ export default function App() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [refreshSignal, setRefreshSignal] = useState(0);
   const [showBackToTop, setShowBackToTop] = useState(false);
+  const [statsInitialScope, setStatsInitialScope] = useState<'community' | 'mine'>('community');
 
   const {
     user,
@@ -130,7 +131,13 @@ export default function App() {
 
   const handleSelectSection = (section: NavSection) => {
     if (section !== 'campaigns') setCampaignSlug(null);
+    if (section === 'stats') setStatsInitialScope('community');
     setRoute({ kind: 'section', section });
+  };
+
+  const handleOpenMyStats = () => {
+    setStatsInitialScope('mine');
+    setRoute({ kind: 'section', section: 'stats' });
   };
 
   const handleSelectMap = (pfid: string) => {
@@ -315,6 +322,7 @@ export default function App() {
               refreshSignal={refreshSignal}
               highlightSteamId={user?.steamId ?? null}
               currentUser={user}
+              initialScope={statsInitialScope}
               connecting={connecting}
               onSignInWithSteam={signInWithSteam}
               onSelectPlayer={handleSelectPlayer}
@@ -341,6 +349,7 @@ export default function App() {
               onSelectPlayer={handleSelectPlayer}
               onSelectCampaign={handleSelectCampaign}
               onCompare={(id, rivalId) => handleComparePlayers(id, rivalId ?? null)}
+              onOpenMyStats={handleOpenMyStats}
               onToggleSaveMap={toggleSaveMap}
             />
           ) : (

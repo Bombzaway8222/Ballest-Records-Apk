@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Bookmark, ExternalLink, LogIn, LogOut, Pin, Swords, Trash2, X } from 'lucide-react';
+import { BarChart3, Bookmark, ExternalLink, LogIn, LogOut, Pin, Swords, Trash2, X } from 'lucide-react';
 import { MarbleAvatar } from '../components/MarbleAvatar';
 import { PlayerCampaignsStrip } from '../components/PlayerCampaignsStrip';
 import { PlayerDailySummaryStrip } from '../components/PlayerDailySummaryStrip';
@@ -25,6 +25,7 @@ interface ProfileViewProps {
   onSelectPlayer?: (steamId: string) => void;
   onSelectCampaign?: (slug: string) => void;
   onCompare?: (steamId: string, rivalId?: string | null) => void;
+  onOpenMyStats?: () => void;
   onToggleSaveMap: (pfid: string) => void;
 }
 
@@ -41,6 +42,7 @@ export function ProfileView({
   onSelectPlayer,
   onSelectCampaign,
   onCompare,
+  onOpenMyStats,
   onToggleSaveMap,
 }: ProfileViewProps) {
   const [playerData, setPlayerData] = useState<PlayerDetailData | null>(null);
@@ -177,6 +179,16 @@ export function ProfileView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          {onOpenMyStats && (
+            <button
+              type="button"
+              onClick={onOpenMyStats}
+              className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-lg bg-amber-500 text-slate-950 hover:bg-amber-400 transition-colors"
+            >
+              <BarChart3 className="w-3.5 h-3.5" />
+              <span>My Stats</span>
+            </button>
+          )}
           {onCompare && (
             <button
               type="button"
