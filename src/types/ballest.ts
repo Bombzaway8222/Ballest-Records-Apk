@@ -444,3 +444,46 @@ export interface OverviewData {
     players: number;
   };
 }
+
+export interface MedalHunterItem {
+  pfid: string;
+  title: string;
+  creator: string;
+  preview: string;
+  rank: number | null;
+  field: number;
+  score: number | null;
+  targetScore: number | null;
+  gap: number | null;
+  earned: string | null;
+  holderPersona: string | null;
+}
+
+export interface PlayerMedalHunterData {
+  steamId: string;
+  closestAuthor: MedalHunterItem[];
+  closestWr: MedalHunterItem[];
+  unplayedPopular: MedalHunterItem[];
+}
+
+export interface PinnedRival {
+  steamId: string;
+  persona: string;
+  avatar: string | null;
+  pinnedAt: string;
+}
+
+export interface ProgressSnapshotEntry {
+  asOf: string;
+  overallRank: number | null;
+  overallScore: number | null;
+  wrAll: number;
+  authorMedals: number;
+  podiumAll: number;
+  mapsFinished: number;
+  circuitRuns: number;
+  wrRank: number | null;
+  authorRank: number | null;
+  podiumRank: number | null;
+  activeRank: number | null;
+}

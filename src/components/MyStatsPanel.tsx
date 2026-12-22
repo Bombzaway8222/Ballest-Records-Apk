@@ -20,10 +20,12 @@ import {
   formatTimeScore,
 } from '../utils/format';
 import { MarbleAvatar } from './MarbleAvatar';
+import { MedalHunterSection } from './MedalHunterSection';
 import { PlayerCampaignsStrip } from './PlayerCampaignsStrip';
 import { PlayerDailySummaryStrip } from './PlayerDailySummaryStrip';
 import { PlayerMadeSection } from './PlayerMadeSection';
 import { PlayerStatsStrip } from './PlayerStatsStrip';
+import { ProgressHistorySection } from './ProgressHistorySection';
 import { SafeMapImage } from './SafeMapImage';
 
 interface MyStatsPanelProps {
@@ -521,6 +523,20 @@ export function MyStatsPanel({
 
       {/* Full Record Strip (WRs, Author, Circuit Medals, Podiums, Top 5, Maps Finished) */}
       <PlayerStatsStrip data={data} />
+
+      {/* Progress Snapshots (real deltas saved per snapshot timestamp) */}
+      <ProgressHistorySection
+        steamId={user.steamId}
+        data={data}
+        communityStats={communityStats}
+      />
+
+      {/* WR & Medal Hunter */}
+      <MedalHunterSection
+        steamId={user.steamId}
+        refreshSignal={refreshSignal}
+        onSelectMap={onSelectMap}
+      />
 
       {/* Daily Summary & Campaigns (whenever present) */}
       {(data.dailySummary || data.daily.length > 0) && (

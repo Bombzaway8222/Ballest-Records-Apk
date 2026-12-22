@@ -3,6 +3,7 @@ import { ArrowUp, X } from 'lucide-react';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { Sidebar, type NavSection } from './components/Sidebar';
 import { TopBar } from './components/TopBar';
+import { useRivals } from './hooks/useRivals';
 import { useSteamAuth } from './hooks/useSteamAuth';
 import { fetchBallestJson } from './lib/ballestClient';
 import type { OverviewData } from './types/ballest';
@@ -48,6 +49,8 @@ export default function App() {
     signOut,
     toggleSaveMap,
   } = useSteamAuth();
+
+  const { rivals, isRival, toggleRival, removeRival, maxRivals } = useRivals();
 
   const [overview, setOverview] = useState<OverviewData | null>(null);
   const [overviewLoading, setOverviewLoading] = useState(true);
@@ -239,6 +242,10 @@ export default function App() {
             <PlayerDetailView
               steamId={route.steamId}
               refreshSignal={refreshSignal}
+              selfSteamId={user?.steamId ?? null}
+              isRival={isRival(route.steamId)}
+              rivalsFull={rivals.length >= maxRivals}
+              onToggleRival={toggleRival}
               onBack={() => setRoute({ kind: 'section', section: route.returnTo })}
               onSelectMap={handleSelectMap}
               onSelectPlayer={handleSelectPlayer}
@@ -263,6 +270,7 @@ export default function App() {
           ) : route.section === 'maps' ? (
             <MapsView
               refreshSignal={refreshSignal}
+              selfSteamId={user?.steamId ?? null}
               onSelectMap={handleSelectMap}
               onSelectPlayer={handleSelectPlayer}
             />
@@ -285,15 +293,18 @@ export default function App() {
             <PlayersView
               refreshSignal={refreshSignal}
               highlightSteamId={user?.steamId ?? null}
+              rivals={rivals}
+              onRemoveRival={removeRival}
               onSelectPlayer={handleSelectPlayer}
               onSelectMap={handleSelectMap}
-              onOpenCompare={() => handleComparePlayers()}
+              onOpenCompare={(playerA, playerB) => handleComparePlayers(playerA, playerB)}
             />
           ) : route.section === 'compare' ? (
             <CompareView
               initialPlayerA={comparePair.a}
               initialPlayerB={comparePair.b}
               selfSteamId={user?.steamId ?? null}
+              rivals={rivals}
               refreshSignal={refreshSignal}
               onChangePair={(a, b) => setComparePair({ a, b })}
               onSelectPlayer={handleSelectPlayer}
@@ -322,12 +333,14 @@ export default function App() {
               connecting={connecting}
               authError={authError}
               refreshSignal={refreshSignal}
+              rivals={rivals}
+              onRemoveRival={removeRival}
               onSignInWithSteam={signInWithSteam}
               onSignOut={signOut}
               onSelectMap={handleSelectMap}
               onSelectPlayer={handleSelectPlayer}
               onSelectCampaign={handleSelectCampaign}
-              onCompare={(id) => handleComparePlayers(id, null)}
+              onCompare={(id, rivalId) => handleComparePlayers(id, rivalId ?? null)}
               onToggleSaveMap={toggleSaveMap}
             />
           ) : (

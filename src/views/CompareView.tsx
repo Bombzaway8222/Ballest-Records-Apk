@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ArrowLeftRight, Search, Swords, X } from 'lucide-react';
+import { ArrowLeftRight, Pin, Search, Swords, X } from 'lucide-react';
 import { MarbleAvatar } from '../components/MarbleAvatar';
 import { PlayerComparePicker } from '../components/PlayerComparePicker';
 import { SafeMapImage } from '../components/SafeMapImage';
 import { fetchBallestJson } from '../lib/ballestClient';
-import type { GlobalPlayerStat, PlayerDetailData } from '../types/ballest';
+import type { GlobalPlayerStat, PinnedRival, PlayerDetailData } from '../types/ballest';
 import {
   buildCircuitMatchup,
   buildDailyMatchup,
@@ -20,6 +20,7 @@ interface CompareViewProps {
   initialPlayerA: string | null;
   initialPlayerB: string | null;
   selfSteamId?: string | null;
+  rivals?: PinnedRival[];
   refreshSignal: number;
   onChangePair: (a: string | null, b: string | null) => void;
   onSelectPlayer: (steamId: string) => void;
@@ -168,6 +169,7 @@ export function CompareView({
   initialPlayerA,
   initialPlayerB,
   selfSteamId,
+  rivals = [],
   refreshSignal,
   onChangePair,
   onSelectPlayer,
@@ -447,6 +449,49 @@ export function CompareView({
           className="px-4 py-3 rounded-lg bg-amber-950/30 border border-amber-500/40 text-xs text-amber-200"
         >
           Pick two different players to compare head-to-head stats.
+        </div>
+      )}
+
+      {rivals.length > 0 && (
+        <div className="bg-[#111827] border border-slate-800/80 rounded-lg px-3.5 py-3 space-y-2">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400 flex items-center gap-1.5">
+            <Pin className="w-3 h-3 text-amber-400" />
+            <span>Pinned Rivals</span>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            {rivals.map((r) => {
+              const selected = r.steamId === playerAId || r.steamId === playerBId;
+              return (
+                <button
+                  key={r.steamId}
+                  type="button"
+                  onClick={() => {
+                    if (selected) return;
+                    if (playerAId && !playerBId) {
+                      setPair(playerAId, r.steamId);
+                    } else if (!playerAId && playerBId) {
+                      setPair(r.steamId, playerBId);
+                    } else if (playerAId && playerBId) {
+                      setPair(playerAId, r.steamId);
+                    } else {
+                      setPair(
+                        selfSteamId && selfSteamId !== r.steamId ? selfSteamId : r.steamId,
+                        selfSteamId && selfSteamId !== r.steamId ? r.steamId : null,
+                      );
+                    }
+                  }}
+                  className={`inline-flex items-center gap-2 px-2.5 py-1.5 rounded-md border text-xs transition-colors max-w-full ${
+                    selected
+                      ? 'border-amber-500/50 bg-amber-500/15 text-amber-200'
+                      : 'border-slate-800 bg-[#0E1420] text-slate-200 hover:border-amber-500/60 hover:text-amber-300'
+                  }`}
+                >
+                  <MarbleAvatar steamId={r.steamId} persona={r.persona} avatar={r.avatar} size={18} />
+                  <span className="truncate max-w-[140px]">{r.persona}</span>
+                </button>
+              );
+            })}
+          </div>
         </div>
       )}
 

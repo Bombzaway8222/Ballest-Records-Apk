@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Search, X } from 'lucide-react';
+import { Search, Shuffle, X } from 'lucide-react';
 import { SafeMapImage } from '../components/SafeMapImage';
 import { fetchBallestJson } from '../lib/ballestClient';
 import type { WorkshopMapItem } from '../types/ballest';
@@ -7,6 +7,7 @@ import { formatRelativeTimestamp, formatSeconds, formatTimeScore } from '../util
 
 interface MapsViewProps {
   refreshSignal: number;
+  selfSteamId?: string | null;
   onSelectMap: (pfid: string) => void;
   onSelectPlayer: (steamId: string) => void;
 }
@@ -18,6 +19,21 @@ const FILTER_TABS = [
   { id: 'quiet', label: 'Quiet Maps' },
 ];
 
+const STATUS_TABS = [
+  { id: 'all', label: 'Any Status' },
+  { id: 'unplayed', label: 'Unplayed' },
+  { id: 'completed', label: 'Completed' },
+  { id: 'needAuthor', label: 'Need Author' },
+];
+
+const MIN_RUNS_OPTIONS = [
+  { id: '0', label: 'All runs' },
+  { id: '10', label: '10+ runs' },
+  { id: '50', label: '50+ runs' },
+  { id: '100', label: '100+ runs' },
+  { id: '500', label: '500+ runs' },
+];
+
 const SORT_OPTIONS = [
   { id: 'plays', label: 'Most Played' },
   { id: 'runs', label: 'Most Runs' },
@@ -26,9 +42,12 @@ const SORT_OPTIONS = [
   { id: 'crowd', label: 'Most Competitive' },
 ];
 
-export function MapsView({ refreshSignal, onSelectMap, onSelectPlayer }: MapsViewProps) {
+export function MapsView({ refreshSignal, selfSteamId, onSelectMap, onSelectPlayer }: MapsViewProps) {
   const [query, setQuery] = useState('');
+  const [creator, setCreator] = useState('');
+  const [minRuns, setMinRuns] = useState('0');
   const [filter, setFilter] = useState('all');
+  const [status, setStatus] = useState('all');
   const [sort, setSort] = useState('plays');
   const [limit, setLimit] = useState(48);
   const [items, setItems] = useState<WorkshopMapItem[]>([]);
@@ -36,20 +55,35 @@ export function MapsView({ refreshSignal, onSelectMap, onSelectPlayer }: MapsVie
   const [totalCatalog, setTotalCatalog] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [pickingRandom, setPickingRandom] = useState(false);
+  const [randomNotice, setRandomNotice] = useState<string | null>(null);
+
+  const effectiveStatus = selfSteamId ? status : 'all';
+
+  const buildFilterParams = (extra?: Record<string, string>) => {
+    const params = new URLSearchParams({
+      q: query,
+      filter,
+      sort,
+      ...(creator.trim() ? { creator: creator.trim() } : {}),
+      ...(Number(minRuns) > 0 ? { minRuns } : {}),
+      ...(selfSteamId && effectiveStatus !== 'all'
+        ? { steamId: selfSteamId, status: effectiveStatus }
+        : {}),
+      ...(refreshSignal > 0 ? { refresh: '1' } : {}),
+      ...(extra ?? {}),
+    });
+    return params;
+  };
 
   useEffect(() => {
     let active = true;
     const timer = setTimeout(async () => {
       setLoading(true);
       setError(null);
+      setRandomNotice(null);
       try {
-        const params = new URLSearchParams({
-          q: query,
-          filter,
-          sort,
-          limit: String(limit),
-          ...(refreshSignal > 0 ? { refresh: '1' } : {}),
-        });
+        const params = buildFilterParams({ limit: String(limit) });
         const json = await fetchBallestJson<{
           items?: WorkshopMapItem[];
           total?: number;
@@ -71,12 +105,50 @@ export function MapsView({ refreshSignal, onSelectMap, onSelectPlayer }: MapsVie
       active = false;
       clearTimeout(timer);
     };
-  }, [query, filter, sort, limit, refreshSignal]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [query, creator, minRuns, filter, effectiveStatus, selfSteamId, sort, limit, refreshSignal]);
+
+  const handleRandomMap = async () => {
+    setPickingRandom(true);
+    setRandomNotice(null);
+    try {
+      const params = buildFilterParams({ random: '1' });
+      const json = await fetchBallestJson<{ item?: WorkshopMapItem | null; total?: number }>(
+        `/api/maps?${params.toString()}`,
+      );
+      if (json.item?.pfid) {
+        onSelectMap(json.item.pfid);
+      } else {
+        setRandomNotice('No maps match your current filters.');
+      }
+    } catch (err) {
+      setRandomNotice(err instanceof Error ? err.message : 'Could not pick a random map.');
+    } finally {
+      setPickingRandom(false);
+    }
+  };
+
+  const resetAllFilters = () => {
+    setQuery('');
+    setCreator('');
+    setMinRuns('0');
+    setFilter('all');
+    setStatus('all');
+    setLimit(48);
+    setRandomNotice(null);
+  };
+
+  const hasActiveFilters =
+    Boolean(query.trim()) ||
+    Boolean(creator.trim()) ||
+    minRuns !== '0' ||
+    filter !== 'all' ||
+    effectiveStatus !== 'all';
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-5 sm:space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-4">
-        <div>
+        <div className="min-w-0">
           <h1 className="font-display text-2xl font-bold text-slate-100">Workshop Map Catalog</h1>
           <p className="text-sm text-slate-400 mt-1">
             Showing{' '}
@@ -86,39 +158,22 @@ export function MapsView({ refreshSignal, onSelectMap, onSelectPlayer }: MapsVie
           </p>
         </div>
 
-        <div className="flex flex-col sm:flex-row sm:items-center gap-2.5 sm:gap-3 w-full sm:w-auto">
-          <div className="relative flex-1 sm:flex-initial">
-            <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              value={query}
-              onChange={(e) => {
-                setQuery(e.target.value);
-                setLimit(48);
-              }}
-              placeholder="Filter map or maker..."
-              className="h-10 sm:h-9 pl-8 pr-8 bg-[#111827] border border-slate-800 rounded-lg text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-500/70 w-full sm:w-52"
-            />
-            {query && (
-              <button
-                type="button"
-                onClick={() => {
-                  setQuery('');
-                  setLimit(48);
-                }}
-                aria-label="Clear map filter"
-                className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-200 p-1"
-              >
-                <X className="w-3.5 h-3.5" />
-              </button>
-            )}
-          </div>
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+          <button
+            type="button"
+            onClick={handleRandomMap}
+            disabled={pickingRandom}
+            className="h-10 sm:h-9 inline-flex items-center justify-center gap-1.5 px-3 rounded-lg border border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20 disabled:opacity-50 text-xs font-medium whitespace-nowrap transition-colors shrink-0"
+          >
+            <Shuffle className="w-3.5 h-3.5" />
+            <span>{pickingRandom ? 'Picking...' : 'Random Map'}</span>
+          </button>
 
           <select
             value={sort}
             onChange={(e) => setSort(e.target.value)}
             aria-label="Sort maps"
-            className="h-10 sm:h-9 px-3 bg-[#111827] border border-slate-800 rounded-lg text-xs text-slate-200 focus:outline-none focus:border-amber-500/70 w-full sm:w-auto"
+            className="h-10 sm:h-9 px-3 bg-[#111827] border border-slate-800 rounded-lg text-xs text-slate-200 focus:outline-none focus:border-amber-500/70 flex-1 sm:flex-initial"
           >
             {SORT_OPTIONS.map((opt) => (
               <option key={opt.id} value={opt.id}>
@@ -129,29 +184,157 @@ export function MapsView({ refreshSignal, onSelectMap, onSelectPlayer }: MapsVie
         </div>
       </div>
 
-      {/* Segmented Filter Tabs */}
-      <div className="grid grid-cols-2 sm:inline-flex sm:flex-wrap items-center gap-1 p-1 bg-[#111827] border border-slate-800/80 rounded-lg w-full sm:w-auto">
-        {FILTER_TABS.map((tab) => {
-          const active = filter === tab.id;
-          return (
+      {/* Filter Bar */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-[1fr_1fr_auto_auto] gap-2.5">
+        <div className="relative min-w-0">
+          <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="text"
+            value={query}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setLimit(48);
+            }}
+            placeholder="Search map title or ID..."
+            className="h-10 sm:h-9 pl-8 pr-8 bg-[#111827] border border-slate-800 rounded-lg text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-500/70 w-full"
+          />
+          {query && (
             <button
-              key={tab.id}
               type="button"
               onClick={() => {
-                setFilter(tab.id);
+                setQuery('');
                 setLimit(48);
               }}
-              className={`min-h-[38px] sm:min-h-0 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap text-center ${
-                active
-                  ? 'bg-amber-500 text-slate-950 font-semibold'
-                  : 'text-slate-400 hover:text-slate-100'
-              }`}
+              aria-label="Clear map search"
+              className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-200 p-1"
             >
-              {tab.label}
+              <X className="w-3.5 h-3.5" />
             </button>
-          );
-        })}
+          )}
+        </div>
+
+        <div className="relative min-w-0">
+          <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="text"
+            value={creator}
+            onChange={(e) => {
+              setCreator(e.target.value);
+              setLimit(48);
+            }}
+            placeholder="Filter by creator..."
+            aria-label="Filter by creator"
+            className="h-10 sm:h-9 pl-8 pr-8 bg-[#111827] border border-slate-800 rounded-lg text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-amber-500/70 w-full"
+          />
+          {creator && (
+            <button
+              type="button"
+              onClick={() => {
+                setCreator('');
+                setLimit(48);
+              }}
+              aria-label="Clear creator filter"
+              className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-200 p-1"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          )}
+        </div>
+
+        <select
+          value={minRuns}
+          onChange={(e) => {
+            setMinRuns(e.target.value);
+            setLimit(48);
+          }}
+          aria-label="Minimum runs"
+          className="h-10 sm:h-9 px-3 bg-[#111827] border border-slate-800 rounded-lg text-xs text-slate-200 focus:outline-none focus:border-amber-500/70 w-full lg:w-auto"
+        >
+          {MIN_RUNS_OPTIONS.map((opt) => (
+            <option key={opt.id} value={opt.id}>
+              {opt.label}
+            </option>
+          ))}
+        </select>
+
+        {hasActiveFilters && (
+          <button
+            type="button"
+            onClick={resetAllFilters}
+            className="h-10 sm:h-9 px-3 rounded-lg border border-slate-800 bg-[#111827] text-xs font-medium text-slate-400 hover:text-slate-100 hover:border-slate-600 transition-colors whitespace-nowrap"
+          >
+            Reset Filters
+          </button>
+        )}
       </div>
+
+      {/* Segmented Filter Tabs + Signed-In Status Tabs */}
+      <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+        <div className="grid grid-cols-2 sm:inline-flex sm:flex-wrap items-center gap-1 p-1 bg-[#111827] border border-slate-800/80 rounded-lg w-full sm:w-auto">
+          {FILTER_TABS.map((tab) => {
+            const active = filter === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => {
+                  setFilter(tab.id);
+                  setLimit(48);
+                }}
+                className={`min-h-[38px] sm:min-h-0 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap text-center ${
+                  active
+                    ? 'bg-amber-500 text-slate-950 font-semibold'
+                    : 'text-slate-400 hover:text-slate-100'
+                }`}
+              >
+                {tab.label}
+              </button>
+            );
+          })}
+        </div>
+
+        {selfSteamId && (
+          <div className="grid grid-cols-2 sm:inline-flex sm:flex-wrap items-center gap-1 p-1 bg-[#111827] border border-slate-800/80 rounded-lg w-full sm:w-auto">
+            {STATUS_TABS.map((tab) => {
+              const active = effectiveStatus === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => {
+                    setStatus(tab.id);
+                    setLimit(48);
+                  }}
+                  className={`min-h-[38px] sm:min-h-0 px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap text-center ${
+                    active
+                      ? 'bg-slate-700 text-amber-300 font-semibold'
+                      : 'text-slate-400 hover:text-slate-100'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {randomNotice && (
+        <div
+          role="status"
+          className="px-4 py-2.5 rounded-lg bg-slate-900 border border-slate-700/80 text-xs text-slate-300 flex items-center justify-between gap-3"
+        >
+          <span>{randomNotice}</span>
+          <button
+            type="button"
+            onClick={() => setRandomNotice(null)}
+            aria-label="Dismiss notice"
+            className="text-slate-500 hover:text-slate-200 p-1"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       {error ? (
         <div className="border border-red-900/60 bg-red-950/20 rounded-lg p-6 text-sm text-red-200">
@@ -168,10 +351,7 @@ export function MapsView({ refreshSignal, onSelectMap, onSelectPlayer }: MapsVie
           <p className="text-sm text-slate-400">No Workshop maps match your current search and filters.</p>
           <button
             type="button"
-            onClick={() => {
-              setQuery('');
-              setFilter('all');
-            }}
+            onClick={resetAllFilters}
             className="px-4 py-2 text-xs font-semibold rounded-lg bg-slate-800 text-slate-100 hover:bg-slate-700"
           >
             Reset Filters

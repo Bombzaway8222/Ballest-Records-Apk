@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Bookmark, ExternalLink, LogIn, LogOut, Swords, Trash2 } from 'lucide-react';
+import { Bookmark, ExternalLink, LogIn, LogOut, Pin, Swords, Trash2, X } from 'lucide-react';
 import { MarbleAvatar } from '../components/MarbleAvatar';
 import { PlayerCampaignsStrip } from '../components/PlayerCampaignsStrip';
 import { PlayerDailySummaryStrip } from '../components/PlayerDailySummaryStrip';
@@ -9,7 +9,7 @@ import { PlayerWorkshopSection } from '../components/PlayerWorkshopSection';
 import { SafeMapImage } from '../components/SafeMapImage';
 import type { SteamAuthUser } from '../hooks/useSteamAuth';
 import { fetchBallestJson } from '../lib/ballestClient';
-import type { MapDetail, PlayerDetailData, PlayerMadeMap } from '../types/ballest';
+import type { MapDetail, PinnedRival, PlayerDetailData, PlayerMadeMap } from '../types/ballest';
 import { formatDelta, formatPercentile, formatPoints, formatTimeScore } from '../utils/format';
 
 interface ProfileViewProps {
@@ -17,12 +17,14 @@ interface ProfileViewProps {
   connecting: boolean;
   authError: string | null;
   refreshSignal: number;
+  rivals?: PinnedRival[];
+  onRemoveRival?: (steamId: string) => void;
   onSignInWithSteam: () => void;
   onSignOut: () => void;
   onSelectMap: (pfid: string) => void;
   onSelectPlayer?: (steamId: string) => void;
   onSelectCampaign?: (slug: string) => void;
-  onCompare?: (steamId: string) => void;
+  onCompare?: (steamId: string, rivalId?: string | null) => void;
   onToggleSaveMap: (pfid: string) => void;
 }
 
@@ -31,6 +33,8 @@ export function ProfileView({
   connecting,
   authError,
   refreshSignal,
+  rivals = [],
+  onRemoveRival,
   onSignInWithSteam,
   onSignOut,
   onSelectMap,
@@ -215,6 +219,60 @@ export function ProfileView({
       {/* Campaign Standings */}
       {playerData?.campaigns && playerData.campaigns.length > 0 && onSelectCampaign && (
         <PlayerCampaignsStrip campaigns={playerData.campaigns} onSelectCampaign={onSelectCampaign} />
+      )}
+
+      {/* Tracked Rivals */}
+      {rivals.length > 0 && (
+        <section className="bg-[#111827] border border-slate-800/80 rounded-lg p-4 space-y-2.5">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-300 flex items-center gap-1.5">
+              <Pin className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              <span>Tracked Rivals ({rivals.length})</span>
+            </h2>
+            <span className="text-[11px] text-slate-500">Saved on this device</span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2">
+            {rivals.map((r) => (
+              <div
+                key={r.steamId}
+                className="flex items-center justify-between gap-2 rounded-md border border-slate-800 bg-[#0E1420] px-2.5 py-2 min-w-0"
+              >
+                <button
+                  type="button"
+                  onClick={() => onSelectPlayer?.(r.steamId)}
+                  className="flex items-center gap-2 min-w-0 flex-1 text-left hover:text-amber-300 transition-colors"
+                >
+                  <MarbleAvatar steamId={r.steamId} persona={r.persona} avatar={r.avatar} size={24} />
+                  <span className="text-xs font-medium text-slate-100 truncate">{r.persona}</span>
+                </button>
+                <div className="flex items-center gap-1 shrink-0">
+                  {onCompare && r.steamId !== user.steamId && (
+                    <button
+                      type="button"
+                      onClick={() => onCompare(user.steamId, r.steamId)}
+                      aria-label={`Compare you vs ${r.persona}`}
+                      title={`Compare you vs ${r.persona}`}
+                      className="p-1.5 rounded text-slate-400 hover:text-amber-300 hover:bg-slate-800/70 transition-colors"
+                    >
+                      <Swords className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                  {onRemoveRival && (
+                    <button
+                      type="button"
+                      onClick={() => onRemoveRival(r.steamId)}
+                      aria-label={`Unpin ${r.persona}`}
+                      title={`Unpin ${r.persona}`}
+                      className="p-1.5 rounded text-slate-500 hover:text-rose-300 hover:bg-slate-800/70 transition-colors"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
       )}
 
       {/* Tabs */}

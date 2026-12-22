@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { ArrowLeft, ExternalLink, Swords } from 'lucide-react';
+import { ArrowLeft, ExternalLink, Pin, Swords } from 'lucide-react';
 import { MarbleAvatar } from '../components/MarbleAvatar';
 import { PlayerCampaignsStrip } from '../components/PlayerCampaignsStrip';
 import { PlayerDailySummaryStrip } from '../components/PlayerDailySummaryStrip';
@@ -13,6 +13,10 @@ import { formatDelta, formatPercentile, formatPoints, formatTimeScore } from '..
 interface PlayerDetailViewProps {
   steamId: string;
   refreshSignal: number;
+  selfSteamId?: string | null;
+  isRival?: boolean;
+  rivalsFull?: boolean;
+  onToggleRival?: (player: { steamId: string; persona: string; avatar?: string | null }) => void;
   onBack: () => void;
   onSelectMap: (pfid: string) => void;
   onSelectPlayer?: (steamId: string) => void;
@@ -23,6 +27,10 @@ interface PlayerDetailViewProps {
 export function PlayerDetailView({
   steamId,
   refreshSignal,
+  selfSteamId,
+  isRival = false,
+  rivalsFull = false,
+  onToggleRival,
   onBack,
   onSelectMap,
   onSelectPlayer,
@@ -121,7 +129,29 @@ export function PlayerDetailView({
           <span>Back</span>
         </button>
 
-        <div className="flex flex-wrap items-center gap-3 sm:gap-4 text-xs">
+        <div className="flex flex-wrap items-center gap-2.5 sm:gap-3 text-xs">
+          {onToggleRival && selfSteamId !== data.steamId && (
+            <button
+              type="button"
+              disabled={!isRival && rivalsFull}
+              onClick={() =>
+                onToggleRival({
+                  steamId: data.steamId,
+                  persona: data.persona,
+                  avatar: data.avatar,
+                })
+              }
+              title={!isRival && rivalsFull ? 'Remove a pinned rival to add another' : undefined}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border font-medium transition-colors disabled:opacity-50 ${
+                isRival
+                  ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300 hover:bg-emerald-500/25'
+                  : 'border-slate-700 bg-[#111827] text-slate-300 hover:border-amber-500/60 hover:text-amber-300'
+              }`}
+            >
+              <Pin className="w-3.5 h-3.5" />
+              <span>{isRival ? 'Pinned Rival' : 'Pin Rival'}</span>
+            </button>
+          )}
           {onCompare && (
             <button
               type="button"

@@ -16,12 +16,14 @@ import type {
   GlobalPlayerStat,
   LeaderboardRow,
   MapDetail,
+  MedalHunterItem,
   OverviewData,
   CircuitTrackStat,
   PlayerActivityBucket,
   PlayerDetailData,
   PlayerLeaderboardPosition,
   PlayerMadeMap,
+  PlayerMedalHunterData,
   PlayerSeasonSummary,
   PlayersIndexData,
   PlayerStatsData,
@@ -1381,5 +1383,117 @@ export async function fetchOverview(bypass = false): Promise<OverviewData> {
       maps: maps.length,
       players: snap ? playersIndex.totalPlayers : livePlayers,
     },
+  };
+}
+
+export function getPlayerWorkshopStatusMap(
+  steamId: string,
+  bypass = false,
+): Map<string, { rank: number; earned: string }> {
+  const result = new Map<string, { rank: number; earned: string }>();
+  if (!/^\d{17}$/.test(steamId)) return result;
+  const snap = loadSteamSnapshot(bypass);
+  if (!snap) return result;
+  for (const map of snap.workshop) {
+    const row = map.rows?.find((r) => r.steamId === steamId);
+    if (!row) continue;
+    result.set(map.pfid, { rank: row.rank, earned: earnMedal(row.score, map.medals) });
+  }
+  return result;
+}
+
+export async function fetchPlayerMedalHunter(
+  steamId: string,
+  bypass = false,
+): Promise<PlayerMedalHunterData> {
+  if (!/^\d{17}$/.test(steamId)) {
+    throw new Error('Invalid 64-bit Steam ID.');
+  }
+  const snap = loadSteamSnapshot(bypass);
+  if (!snap) {
+    return {
+      steamId,
+      closestAuthor: [],
+      closestWr: [],
+      unplayedPopular: [],
+    };
+  }
+
+  const closestAuthor: MedalHunterItem[] = [];
+  const closestWr: MedalHunterItem[] = [];
+  const unplayedPopular: MedalHunterItem[] = [];
+
+  for (const map of snap.workshop) {
+    const rows = map.rows || [];
+    const field = map.entryCount || rows.length;
+    const row = rows.find((r) => r.steamId === steamId);
+    const lead = rows[0] ?? null;
+    const holderPersona = lead ? getPersona(snap, lead.steamId) : null;
+
+    if (!row) {
+      if (field > 0) {
+        unplayedPopular.push({
+          pfid: map.pfid,
+          title: map.title,
+          creator: map.creator,
+          preview: map.preview,
+          rank: null,
+          field,
+          score: null,
+          targetScore: lead ? lead.score : null,
+          gap: null,
+          earned: null,
+          holderPersona,
+        });
+      }
+      continue;
+    }
+
+    const earned = earnMedal(row.score, map.medals);
+    const authorSec = Array.isArray(map.medals) && map.medals.length >= 4 ? map.medals[3] : null;
+    const authorTicks = authorSec !== null && authorSec > 0 ? Math.round(authorSec * SCORE_SCALE) : null;
+
+    if (authorTicks !== null && row.score > authorTicks) {
+      closestAuthor.push({
+        pfid: map.pfid,
+        title: map.title,
+        creator: map.creator,
+        preview: map.preview,
+        rank: row.rank,
+        field,
+        score: row.score,
+        targetScore: authorTicks,
+        gap: row.score - authorTicks,
+        earned,
+        holderPersona,
+      });
+    }
+
+    if (row.rank > 1 && lead && row.score > lead.score) {
+      closestWr.push({
+        pfid: map.pfid,
+        title: map.title,
+        creator: map.creator,
+        preview: map.preview,
+        rank: row.rank,
+        field,
+        score: row.score,
+        targetScore: lead.score,
+        gap: row.score - lead.score,
+        earned,
+        holderPersona,
+      });
+    }
+  }
+
+  closestAuthor.sort((a, b) => (a.gap ?? Number.MAX_SAFE_INTEGER) - (b.gap ?? Number.MAX_SAFE_INTEGER));
+  closestWr.sort((a, b) => (a.gap ?? Number.MAX_SAFE_INTEGER) - (b.gap ?? Number.MAX_SAFE_INTEGER));
+  unplayedPopular.sort((a, b) => b.field - a.field);
+
+  return {
+    steamId,
+    closestAuthor: closestAuthor.slice(0, 15),
+    closestWr: closestWr.slice(0, 15),
+    unplayedPopular: unplayedPopular.slice(0, 15),
   };
 }

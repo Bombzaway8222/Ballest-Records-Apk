@@ -21,8 +21,10 @@ import {
   fetchMapDetail,
   fetchOverview,
   fetchPlayerDetail,
+  fetchPlayerMedalHunter,
   fetchPlayersIndex,
   fetchPlayerStats,
+  getPlayerWorkshopStatusMap,
   getSnapshotStatus,
 } from './steamSnapshotStore.ts';
 import {
@@ -91,10 +93,17 @@ app.get('/api/overview', async (req, res) => {
 
 app.get('/api/maps', async (req, res) => {
   try {
-    const all = await fetchAllMaps(parseRefresh(req));
+    const bypass = parseRefresh(req);
+    const all = await fetchAllMaps(bypass);
     const q = String(req.query.q || '').trim().toLowerCase();
+    const creator = String(req.query.creator || '').trim().toLowerCase();
     const filter = String(req.query.filter || 'all');
     const sort = String(req.query.sort || 'plays');
+    const minRuns = Math.max(0, Number(req.query.minRuns || 0));
+    const status = String(req.query.status || 'all');
+    const rawSteamId = typeof req.query.steamId === 'string' ? req.query.steamId.trim() : '';
+    const steamId = /^\d{17}$/.test(rawSteamId) ? rawSteamId : '';
+    const randomPick = req.query.random === '1' || req.query.random === 'true';
     const limit = Math.min(200, Math.max(1, Number(req.query.limit || 60)));
     const offset = Math.max(0, Number(req.query.offset || 0));
 
@@ -108,12 +117,44 @@ app.get('/api/maps', async (req, res) => {
       );
     }
 
+    if (creator) {
+      items = items.filter((m) => m.creator.toLowerCase().includes(creator));
+    }
+
+    if (Number.isFinite(minRuns) && minRuns > 0) {
+      items = items.filter((m) => m.entryCount >= minRuns);
+    }
+
     if (filter === 'unbeaten') {
       items = items.filter((m) => m.authorBeaten === 0 && m.entryCount > 0);
     } else if (filter === 'tight') {
       items = items.filter((m) => m.gap13 !== null && m.gap13 > 0 && m.entryCount >= 5);
     } else if (filter === 'quiet') {
       items = items.filter((m) => m.entryCount > 0 && m.entryCount <= 10);
+    }
+
+    if (steamId && status !== 'all') {
+      const statusMap = getPlayerWorkshopStatusMap(steamId, bypass);
+      if (status === 'unplayed') {
+        items = items.filter((m) => !statusMap.has(m.pfid));
+      } else if (status === 'completed') {
+        items = items.filter((m) => statusMap.has(m.pfid));
+      } else if (status === 'needAuthor') {
+        items = items.filter((m) => {
+          const entry = statusMap.get(m.pfid);
+          return Boolean(entry && entry.earned !== 'author' && m.author && m.author > 0);
+        });
+      }
+    }
+
+    if (randomPick) {
+      if (items.length === 0) {
+        res.json({ item: null, total: 0 });
+        return;
+      }
+      const picked = items[Math.floor(Math.random() * items.length)];
+      res.json({ item: picked, total: items.length });
+      return;
     }
 
     const sorted = [...items].sort((a, b) => {
@@ -225,6 +266,16 @@ app.get('/api/players', async (req, res) => {
     });
   } catch (err) {
     res.status(502).json({ error: err instanceof Error ? err.message : 'Failed to fetch players' });
+  }
+});
+
+app.get('/api/player/:steamId/hunter', async (req, res) => {
+  try {
+    const data = await fetchPlayerMedalHunter(req.params.steamId, parseRefresh(req));
+    res.json(data);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Failed to load medal hunter data';
+    res.status(msg.includes('Invalid') ? 400 : 404).json({ error: msg });
   }
 });
 
