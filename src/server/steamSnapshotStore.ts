@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
 import type {
   CampaignDetailData,
   CampaignSummary,
@@ -47,6 +48,38 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PROJECT_ROOT = path.resolve(__dirname, '../..');
 export const SNAPSHOT_PATH = path.resolve(PROJECT_ROOT, 'collector', 'data', 'snapshot.json');
+
+function getSnapshotCandidates(): string[] {
+  const candidates: string[] = [];
+  const envPath = process.env['SNAPSHOT_PATH']?.trim();
+  if (envPath) {
+    candidates.push(path.isAbsolute(envPath) ? envPath : path.resolve(process.cwd(), envPath));
+  }
+  candidates.push(
+    path.resolve(process.cwd(), 'collector', 'data', 'snapshot.json'),
+    path.resolve(process.cwd(), 'collector', 'data', 'snapshot.json.gz'),
+    path.resolve(PROJECT_ROOT, 'collector', 'data', 'snapshot.json'),
+    path.resolve(PROJECT_ROOT, 'collector', 'data', 'snapshot.json.gz'),
+    path.resolve(process.cwd(), 'snapshot.json'),
+    path.resolve(process.cwd(), 'snapshot.json.gz'),
+    path.resolve(process.cwd(), 'public', 'data', 'snapshot.json'),
+    path.resolve(process.cwd(), 'public', 'data', 'snapshot.json.gz'),
+  );
+  return Array.from(new Set(candidates));
+}
+
+function resolveSnapshotPath(): string | null {
+  for (const candidate of getSnapshotCandidates()) {
+    try {
+      if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+        return candidate;
+      }
+    } catch {
+      // Skip unreadable candidate path
+    }
+  }
+  return null;
+}
 
 interface SnapshotRow {
   rank: number;
@@ -148,6 +181,8 @@ const DEFAULT_BOARD_ROW_LIMIT = 500;
 const MAX_BOARD_ROW_LIMIT = 5000;
 
 let cachedMtimeMs = -1;
+let cachedSnapshotPath: string | null = null;
+let cachedSnapshotError: string | null = null;
 let cachedSnapshot: SteamSnapshotFile | null = null;
 let cachedWorkshopByPfid: Map<string, SnapshotWorkshopItem> | null = null;
 let cachedMadeByCid: Map<string, SnapshotWorkshopItem[]> | null = null;
@@ -180,18 +215,31 @@ function resetDerivedCaches(): void {
 }
 
 export function loadSteamSnapshot(bypassCache = false): SteamSnapshotFile | null {
+  const filePath = resolveSnapshotPath();
+  if (!filePath) {
+    cachedMtimeMs = -1;
+    cachedSnapshotPath = null;
+    cachedSnapshotError = null;
+    cachedSnapshot = null;
+    resetDerivedCaches();
+    return null;
+  }
+
   try {
-    if (!fs.existsSync(SNAPSHOT_PATH)) {
-      cachedMtimeMs = -1;
-      cachedSnapshot = null;
-      resetDerivedCaches();
-      return null;
-    }
-    const stat = fs.statSync(SNAPSHOT_PATH);
-    if (!bypassCache && cachedSnapshot && stat.mtimeMs === cachedMtimeMs) {
+    const stat = fs.statSync(filePath);
+    if (
+      !bypassCache &&
+      cachedSnapshot &&
+      cachedSnapshotPath === filePath &&
+      stat.mtimeMs === cachedMtimeMs
+    ) {
       return cachedSnapshot;
     }
-    const raw = fs.readFileSync(SNAPSHOT_PATH, 'utf8');
+
+    const buffer = fs.readFileSync(filePath);
+    const raw = filePath.endsWith('.gz')
+      ? zlib.gunzipSync(buffer).toString('utf8')
+      : buffer.toString('utf8');
     const parsed = JSON.parse(raw) as Partial<SteamSnapshotFile>;
     const normalized: SteamSnapshotFile = {
       appId: Number(parsed.appId || BALLEST_APP_ID),
@@ -204,10 +252,16 @@ export function loadSteamSnapshot(bypassCache = false): SteamSnapshotFile | null
       players: parsed.players && typeof parsed.players === 'object' ? parsed.players : {},
     };
     cachedMtimeMs = stat.mtimeMs;
+    cachedSnapshotPath = filePath;
+    cachedSnapshotError = null;
     cachedSnapshot = normalized;
     resetDerivedCaches();
     return normalized;
-  } catch {
+  } catch (err) {
+    const message = err instanceof Error ? err.message : 'Failed to parse snapshot file';
+    cachedSnapshotError = message;
+    cachedSnapshotPath = filePath;
+    console.warn('Failed to load Steam snapshot:', path.basename(filePath), message);
     return null;
   }
 }
@@ -242,10 +296,31 @@ function clampRowLimit(limit?: number): number {
 
 export function getSnapshotStatus() {
   const snap = loadSteamSnapshot();
+  const dataDirs = Array.from(
+    new Set([
+      path.resolve(process.cwd(), 'collector', 'data'),
+      path.resolve(PROJECT_ROOT, 'collector', 'data'),
+    ]),
+  );
+  let dataDirFiles: string[] = [];
+  for (const dir of dataDirs) {
+    try {
+      if (fs.existsSync(dir) && fs.statSync(dir).isDirectory()) {
+        dataDirFiles = fs.readdirSync(dir).slice(0, 20);
+        break;
+      }
+    } catch {
+      // Ignore unreadable directory
+    }
+  }
   return {
     appId: BALLEST_APP_ID,
     steamApiKeyConfigured: hasSteamApiKey(),
+    supportsGzip: true,
     collectorSnapshotPresent: Boolean(snap),
+    snapshotFile: cachedSnapshotPath ? path.relative(process.cwd(), cachedSnapshotPath) : null,
+    snapshotError: cachedSnapshotError,
+    dataDirFiles,
     snapshotFetchedAt: snap?.fetchedAt ?? null,
     snapshotMaps: snap?.workshop.length ?? 0,
     snapshotPlayers: snap ? Object.keys(snap.players).length : 0,
