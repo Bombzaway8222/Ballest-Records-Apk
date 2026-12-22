@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import gzip
 import json
 import os
 import sys
@@ -55,6 +56,7 @@ except ImportError as exc:
 
 OUT_DIR = Path(__file__).resolve().parent / "data"
 SNAPSHOT_PATH = OUT_DIR / "snapshot.json"
+SNAPSHOT_GZ_PATH = OUT_DIR / "snapshot.json.gz"
 STEAM_API = "https://api.steampowered.com"
 REQUEST_TIMEOUT = 60
 WORKSHOP_GIVE_UP = 10
@@ -284,20 +286,35 @@ async def find_map_board_id(client: steam.Client, lock: asyncio.Lock, board_name
 
 
 def load_previous_snapshot() -> dict:
-    if not SNAPSHOT_PATH.exists():
-        return {}
-    try:
-        return json.loads(SNAPSHOT_PATH.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return {}
+    for candidate, is_gz in ((SNAPSHOT_PATH, False), (SNAPSHOT_GZ_PATH, True)):
+        if not candidate.exists():
+            continue
+        try:
+            if is_gz:
+                with gzip.open(candidate, "rt", encoding="utf-8") as fh:
+                    return json.load(fh)
+            return json.loads(candidate.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError, EOFError):
+            continue
+    return {}
 
 
-def write_snapshot(snapshot: dict) -> None:
+def write_snapshot(snapshot: dict, *, use_gzip: bool = False) -> None:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
-    tmp = SNAPSHOT_PATH.with_suffix(".json.tmp")
-    tmp.write_text(json.dumps(snapshot), encoding="utf-8")
-    tmp.replace(SNAPSHOT_PATH)
-    print(f"Wrote Steam snapshot to {SNAPSHOT_PATH}")
+    payload = json.dumps(snapshot, separators=(",", ":"))
+    if use_gzip:
+        tmp = SNAPSHOT_GZ_PATH.with_suffix(".gz.tmp")
+        with gzip.open(tmp, "wt", encoding="utf-8", compresslevel=6) as fh:
+            fh.write(payload)
+        tmp.replace(SNAPSHOT_GZ_PATH)
+        size_mb = SNAPSHOT_GZ_PATH.stat().st_size / (1024 * 1024)
+        print(f"Wrote gzipped Steam snapshot to {SNAPSHOT_GZ_PATH} ({size_mb:.2f} MB)")
+    else:
+        tmp = SNAPSHOT_PATH.with_suffix(".json.tmp")
+        tmp.write_text(payload, encoding="utf-8")
+        tmp.replace(SNAPSHOT_PATH)
+        size_mb = SNAPSHOT_PATH.stat().st_size / (1024 * 1024)
+        print(f"Wrote Steam snapshot to {SNAPSHOT_PATH} ({size_mb:.2f} MB)")
 
 
 async def run_collector(
@@ -305,6 +322,7 @@ async def run_collector(
     full: bool = False,
     circuit_only: bool = False,
     new_only: bool = False,
+    use_gzip: bool = False,
 ) -> None:
     refresh_token = _load_env("STEAM_REFRESH_TOKEN")
     api_key = _load_env("STEAM_API_KEY")
@@ -557,7 +575,7 @@ async def run_collector(
             "players": prev_players,
         }
 
-        write_snapshot(snapshot)
+        write_snapshot(snapshot, use_gzip=use_gzip)
         print(f"Steam calls this run: web_api={web_calls}, cm_boards={cm_calls}")
     finally:
         with contextlib.suppress(BaseException):
@@ -574,5 +592,6 @@ if __name__ == "__main__":
             full="--full" in args,
             circuit_only="--circuit-only" in args,
             new_only="--new-only" in args,
+            use_gzip="--gzip" in args,
         )
     )
