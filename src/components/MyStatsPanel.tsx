@@ -1003,7 +1003,7 @@ export function MyStatsPanel({
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
                   <h3 className="font-display text-lg font-semibold text-slate-100">
-                    Your Official Circuit Tracks
+                    Official Circuit Track Standings
                   </h3>
                   <p className="text-xs text-slate-400 mt-0.5">
                     Standing and time on every official track — click any track to open its leaderboard
@@ -1022,15 +1022,6 @@ export function MyStatsPanel({
                       }`}
                     >
                       {season.group}
-                      {season.overall && (
-                        <span
-                          className={`ml-1 font-mono ${
-                            activeSeason?.group === season.group ? 'text-slate-900' : 'text-slate-500'
-                          }`}
-                        >
-                          #{season.overall.rank}
-                        </span>
-                      )}
                     </button>
                   ))}
                 </div>
