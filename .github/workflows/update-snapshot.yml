@@ -32,9 +32,30 @@ jobs:
       - name: Check required secrets
         env:
           STEAM_REFRESH_TOKEN: ${{ secrets.STEAM_REFRESH_TOKEN }}
+          STEAM_API_KEY: ${{ secrets.STEAM_API_KEY }}
+          WRONG_TOKEN_IN_VARS: "${{ vars.STEAM_REFRESH_TOKEN != '' && 'yes' || '' }}"
+          WRONG_KEY_IN_VARS: "${{ vars.STEAM_API_KEY != '' && 'yes' || '' }}"
         run: |
+          MISSING=0
           if [ -z "$STEAM_REFRESH_TOKEN" ]; then
-            echo "::error::Missing STEAM_REFRESH_TOKEN secret. Add it under Settings -> Secrets and variables -> Actions."
+            echo "::error::Missing repository secret: STEAM_REFRESH_TOKEN"
+            if [ -n "$WRONG_TOKEN_IN_VARS" ]; then
+              echo "::error::STEAM_REFRESH_TOKEN was found under Variables instead of Secrets. Delete it from Variables and add it under Settings -> Secrets and variables -> Actions -> Secrets (Repository secrets)."
+            fi
+            MISSING=1
+          else
+            echo "STEAM_REFRESH_TOKEN secret: found"
+          fi
+          if [ -z "$STEAM_API_KEY" ]; then
+            echo "::warning::Missing repository secret: STEAM_API_KEY (collector will only run circuit-only without Workshop updates)."
+            if [ -n "$WRONG_KEY_IN_VARS" ]; then
+              echo "::error::STEAM_API_KEY was found under Variables instead of Secrets. Delete it from Variables and add it under Settings -> Secrets and variables -> Actions -> Secrets (Repository secrets)."
+            fi
+          else
+            echo "STEAM_API_KEY secret: found"
+          fi
+          if [ "$MISSING" -ne 0 ]; then
+            echo "Check that secrets are added under Settings -> Secrets and variables -> Actions -> Secrets tab -> Repository secrets (not Variables, Environments, Dependabot, or Codespaces)."
             exit 1
           fi
 
