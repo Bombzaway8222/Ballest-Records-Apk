@@ -2,8 +2,9 @@ name: Update Steam Snapshot
 
 on:
   schedule:
-    # Runs every 2 hours (offset from the top of the hour to avoid GitHub queue delays)
-    - cron: '17 */2 * * *'
+    # Checks hourly so GitHub's best-effort cron delays/drops don't cause 4+ hour gaps;
+    # the collector's 90-minute cooldown keeps full incremental syncs at ~2 hours.
+    - cron: '17 * * * *'
   workflow_dispatch:
     inputs:
       mode:
@@ -80,13 +81,16 @@ jobs:
           STEAM_API_KEY: ${{ secrets.STEAM_API_KEY }}
           BALLEST_API_KEY: ${{ secrets.BALLEST_API_KEY }}
           BALLEST_DAILY_URL: ${{ secrets.BALLEST_DAILY_URL }}
+          EVENT_NAME: ${{ github.event_name }}
           RUN_MODE: ${{ github.event.inputs.mode || 'smart' }}
         run: |
-          EXTRA_ARGS="--sync"
+          EXTRA_ARGS=""
           if [ "$RUN_MODE" = "full" ]; then
             EXTRA_ARGS="--full"
           elif [ "$RUN_MODE" = "circuit-only" ]; then
             EXTRA_ARGS="--circuit-only"
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            EXTRA_ARGS="--sync"
           fi
           python collector/steam_collector.py --gzip $EXTRA_ARGS
 
