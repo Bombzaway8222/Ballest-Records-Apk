@@ -61,9 +61,9 @@ STEAM_API = "https://api.steampowered.com"
 REQUEST_TIMEOUT = 60
 WORKSHOP_GIVE_UP = 10
 
-# Rate-limiting defaults: stay well under Steam limits while keeping new tracks fresh
-# and all other boards no more than 2 hours behind.
-FULL_SYNC_INTERVAL_SECONDS = 2 * 60 * 60
+# Rate-limiting defaults: stay well under Steam limits while ensuring a 2-hour cron schedule
+# never skips a run due to runner jitter or execution duration.
+FULL_SYNC_INTERVAL_SECONDS = 90 * 60
 WORKSHOP_REQUEST_DELAY_SECONDS = 0.15
 CIRCUIT_REQUEST_DELAY_SECONDS = 0.25
 PLAYER_LOOKUP_DELAY_SECONDS = 0.5
@@ -286,17 +286,25 @@ async def find_map_board_id(client: steam.Client, lock: asyncio.Lock, board_name
 
 
 def load_previous_snapshot() -> dict:
+    loaded: list[tuple[float, float, dict]] = []
     for candidate, is_gz in ((SNAPSHOT_PATH, False), (SNAPSHOT_GZ_PATH, True)):
         if not candidate.exists():
             continue
         try:
+            mtime = candidate.stat().st_mtime
             if is_gz:
                 with gzip.open(candidate, "rt", encoding="utf-8") as fh:
-                    return json.load(fh)
-            return json.loads(candidate.read_text(encoding="utf-8"))
+                    data = json.load(fh)
+            else:
+                data = json.loads(candidate.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                loaded.append((_parse_iso(data.get("fetchedAt")), mtime, data))
         except (OSError, json.JSONDecodeError, EOFError):
             continue
-    return {}
+    if not loaded:
+        return {}
+    loaded.sort(key=lambda item: (item[0], item[1]), reverse=True)
+    return loaded[0][2]
 
 
 def write_snapshot(snapshot: dict, *, use_gzip: bool = False) -> None:
@@ -307,6 +315,9 @@ def write_snapshot(snapshot: dict, *, use_gzip: bool = False) -> None:
         with gzip.open(tmp, "wt", encoding="utf-8", compresslevel=6) as fh:
             fh.write(payload)
         tmp.replace(SNAPSHOT_GZ_PATH)
+        if SNAPSHOT_PATH.exists():
+            with contextlib.suppress(OSError):
+                SNAPSHOT_PATH.unlink()
         size_mb = SNAPSHOT_GZ_PATH.stat().st_size / (1024 * 1024)
         print(f"Wrote gzipped Steam snapshot to {SNAPSHOT_GZ_PATH} ({size_mb:.2f} MB)")
     else:
@@ -323,6 +334,7 @@ async def run_collector(
     circuit_only: bool = False,
     new_only: bool = False,
     use_gzip: bool = False,
+    force_sync: bool = False,
 ) -> None:
     refresh_token = _load_env("STEAM_REFRESH_TOKEN")
     api_key = _load_env("STEAM_API_KEY")
@@ -342,14 +354,19 @@ async def run_collector(
     now_dt = datetime.now(UTC)
     now_ts = now_dt.timestamp()
     last_full_ts = _parse_iso(prev.get("lastFullSyncAt") or prev.get("fetchedAt"))
-    full_sync_due = full or not prev_maps or (now_ts - last_full_ts >= FULL_SYNC_INTERVAL_SECONDS)
+    full_sync_due = (
+        full
+        or force_sync
+        or not prev_maps
+        or (now_ts - last_full_ts >= FULL_SYNC_INTERVAL_SECONDS)
+    )
 
-    # Smart default: if the last full incremental sync was < 2 hours ago, only check for new tracks.
+    # Smart default: if the last full incremental sync was < 90m ago, only check for new tracks.
     effective_new_only = bool(new_only or (not circuit_only and not full_sync_due))
     if effective_new_only and not new_only and prev_maps:
         mins_left = max(1, int((FULL_SYNC_INTERVAL_SECONDS - (now_ts - last_full_ts)) / 60))
         print(
-            f"Last full sync was <2h ago (next full sync in ~{mins_left}m). "
+            f"Last full sync was <90m ago (next full sync in ~{mins_left}m). "
             "Running lightweight new-tracks check only."
         )
 
@@ -593,5 +610,6 @@ if __name__ == "__main__":
             circuit_only="--circuit-only" in args,
             new_only="--new-only" in args,
             use_gzip="--gzip" in args,
+            force_sync="--sync" in args,
         )
     )

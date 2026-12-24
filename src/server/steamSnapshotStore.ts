@@ -71,16 +71,22 @@ function getSnapshotCandidates(): string[] {
 }
 
 function resolveSnapshotPath(): string | null {
+  let bestPath: string | null = null;
+  let bestMtime = -1;
   for (const candidate of getSnapshotCandidates()) {
     try {
-      if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
-        return candidate;
+      if (fs.existsSync(candidate)) {
+        const stat = fs.statSync(candidate);
+        if (stat.isFile() && stat.mtimeMs > bestMtime) {
+          bestPath = candidate;
+          bestMtime = stat.mtimeMs;
+        }
       }
     } catch {
       // Skip unreadable candidate path
     }
   }
-  return null;
+  return bestPath;
 }
 
 interface SnapshotRow {

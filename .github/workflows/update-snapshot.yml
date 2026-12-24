@@ -82,7 +82,7 @@ jobs:
           BALLEST_DAILY_URL: ${{ secrets.BALLEST_DAILY_URL }}
           RUN_MODE: ${{ github.event.inputs.mode || 'smart' }}
         run: |
-          EXTRA_ARGS=""
+          EXTRA_ARGS="--sync"
           if [ "$RUN_MODE" = "full" ]; then
             EXTRA_ARGS="--full"
           elif [ "$RUN_MODE" = "circuit-only" ]; then
@@ -92,13 +92,13 @@ jobs:
 
       - name: Commit and push updated snapshot
         run: |
-          if [ -z "$(git status --porcelain collector/data/snapshot.json.gz)" ]; then
+          if [ -z "$(git status --porcelain collector/data/)" ]; then
             echo "Snapshot unchanged; nothing to commit."
             exit 0
           fi
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add collector/data/snapshot.json.gz
+          git add -A collector/data/
           git commit -m "Update Steam snapshot ($(date -u '+%Y-%m-%d %H:%M UTC'))"
           git pull --rebase origin "${GITHUB_REF_NAME}"
           git push origin "HEAD:${GITHUB_REF_NAME}"
