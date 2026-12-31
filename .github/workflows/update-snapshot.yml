@@ -4,7 +4,7 @@ on:
   schedule:
     # Checks hourly so GitHub's best-effort cron delays/drops don't cause 4+ hour gaps;
     # the collector's 90-minute cooldown keeps full incremental syncs at ~2 hours.
-    - cron: '17 * * * *'
+    - cron: '0 */2 * * *'
   workflow_dispatch:
     inputs:
       mode:
